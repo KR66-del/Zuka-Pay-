@@ -231,7 +231,7 @@ def product_card(p):
     ver=" ✅" if p["shop_verified"] else ""; feat=" ⭐ Featured" if p["is_featured"] else ""; img=f"/uploads/{p['image']}" if p['image'] else "https://via.placeholder.com/300x170?text=ZukaPay"
     return f"""<div class="product-card"><img src="{img}" onerror="this.src='https://via.placeholder.com/300x170?text=ZukaPay'"><div class="p-body"><h3 style="margin:6px 0;font-size:16px">{p['name']}{feat}</h3><p style="color:#6b7280;font-size:13px;line-height:1.4">{p['desc'][:85]}...</p>{badge}{extra}{delivery_info}<p style="font-size:13px">by <a href="/shop-seller/{p['seller_id']}">{p['shop_name'] or 'ZukaPay'}{ver}</a></p><p class="price">UGX {p['price']:,}</p><a class="btn" href="/add/{p['id']}">Add to Cart</a> <a class="btn2" href="/product/{p['id']}">View</a></div></div>"""
     
-    @app.route("/manifest.json")
+@app.route("/manifest.json")
 def manifest(): return jsonify({"name":get_site_name()+" - Buy Anything in Mbarara","short_name":get_site_name(),"description":"Buy Physical + Digital in Mbarara City. Mobile Money. Boda + Instant Download.","start_url":"/","display":"standalone","background_color":"#0a1a2f","theme_color":"#0a1a2f","orientation":"portrait","icons":[{"src":"/icon-192.png","sizes":"192x192","type":"image/png","purpose":"any"},{"src":"/icon-512.png","sizes":"512x512","type":"image/png","purpose":"any"},{"src":"/icon-512.png","sizes":"512x512","type":"image/png","purpose":"maskable"}]})
 @app.route("/sw.js")
 def sw():
