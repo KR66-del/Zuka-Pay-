@@ -1,11 +1,9 @@
 # ZukaPay V9 FINAL - RENDER READY - UGX ONLY - PWA Install - MorzePay Secrets Visible - Earnings Graph
-# Admin: 0764578583 / admin123 - Change password after first login
 import os, sqlite3, uuid, requests, urllib.parse, hmac, hashlib, datetime, time, re, io, json
 from flask import Flask, request, redirect, session, render_template_string, flash, send_from_directory, jsonify, make_response
 from werkzeug.utils import secure_filename
 from werkzeug.security import generate_password_hash, check_password_hash
 from PIL import Image, ImageDraw, ImageFont
-
 app = Flask(__name__)
 app.secret_key = "zukapay-PROD-secret-" + uuid.uuid4().hex
 app.config["MAX_CONTENT_LENGTH"] = 100 * 1024 * 1024
@@ -19,7 +17,7 @@ os.makedirs(UPLOAD_FOLDER, exist_ok=True)
 os.makedirs(DIGITAL_FOLDER, exist_ok=True)
 DB = os.path.join(BASE, "zukapay.db")
 ADMIN_PHONE = "0764578583"
-ADMIN_PASSWORD = "Zuka2026!Mbarara#99"
+ADMIN_PASSWORD = "admin123"
 ALLOWED_IMAGES = {"png","jpg","jpeg","webp","gif"}
 ALLOWED_DIGITAL = {"pdf","mp3","wav","zip","mp4","docx","doc","xlsx","pptx","apk","epub","txt"}
 LOGIN_ATTEMPTS = {}
@@ -89,6 +87,7 @@ def init_db():
         c.executemany("INSERT INTO products(name,price,desc,image,category,stock,seller_id,product_type,digital_file,condition,delivery_type,file_size,boda_available,pickup_only,delivery_zones,pickup_location,is_featured,is_active,featured_until) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", demo)
     c.commit(); c.close()
 init_db()
+
 def add_earning(t,d,a,rid=0):
     if a and a>0:
         c=get_db(); c.execute("INSERT INTO earnings(type,description,amount,related_id,created_at) VALUES(?,?,?,?,?)", (t,d,int(a),rid,datetime.datetime.now().strftime("%Y-%m-%d %H:%M"))); c.commit(); c.close()
@@ -195,7 +194,6 @@ img{width:100%;border-radius:12px;height:160px;object-fit:cover;background:#eef1
 .stat-card{background:white;border-radius:16px;padding:14px;text-align:center;box-shadow:0 3px 12px rgba(0,0,0,.05);border:1px solid #eef1f6}.stat-card b{font-size:19px;display:block}.stat-card small{color:#6b7280}
 #installBtn{position:fixed;bottom:76px;right:14px;z-index:9999;background:linear-gradient(135deg,#ffc107,#ffaa00);color:#000;border:0;border-radius:50px;padding:12px 16px;font-weight:900;font-size:14px;cursor:pointer;box-shadow:0 8px 22px rgba(0,0,0,.3);display:none;line-height:1.2;animation:zukapop 2.5s infinite}
 @keyframes zukapop{0%,100%{transform:scale(1)}50%{transform:scale(1.07)}}
-#installBtn small{font-weight:700;font-size:11px;opacity:.7;display:block}
 #installModal{display:none;position:fixed;inset:0;z-index:10000;background:rgba(0,0,0,.6);align-items:center;justify-content:center;padding:16px}
 #installModal .box{background:white;border-radius:20px;padding:22px;max-width:360px;width:100%;text-align:center}
 @media(max-width:700px){.step-grid{grid-template-columns:repeat(2,1fr)}.hero h1{font-size:27px}.profile-grid{grid-template-columns:1fr}.stat-grid{grid-template-columns:repeat(2,1fr)}}
@@ -232,7 +230,8 @@ def product_card(p):
             zones=p["delivery_zones"] or "ALL_MBARARA"; zt="All Mbarara City" if zones=="ALL_MBARARA" else zones; delivery_info=f'<br><span class="badge-boda">🛵 Boda Available</span><br><small>{zt}</small>'
     ver=" ✅" if p["shop_verified"] else ""; feat=" ⭐ Featured" if p["is_featured"] else ""; img=f"/uploads/{p['image']}" if p['image'] else "https://via.placeholder.com/300x170?text=ZukaPay"
     return f"""<div class="product-card"><img src="{img}" onerror="this.src='https://via.placeholder.com/300x170?text=ZukaPay'"><div class="p-body"><h3 style="margin:6px 0;font-size:16px">{p['name']}{feat}</h3><p style="color:#6b7280;font-size:13px;line-height:1.4">{p['desc'][:85]}...</p>{badge}{extra}{delivery_info}<p style="font-size:13px">by <a href="/shop-seller/{p['seller_id']}">{p['shop_name'] or 'ZukaPay'}{ver}</a></p><p class="price">UGX {p['price']:,}</p><a class="btn" href="/add/{p['id']}">Add to Cart</a> <a class="btn2" href="/product/{p['id']}">View</a></div></div>"""
-@app.route("/manifest.json")
+    
+    @app.route("/manifest.json")
 def manifest(): return jsonify({"name":get_site_name()+" - Buy Anything in Mbarara","short_name":get_site_name(),"description":"Buy Physical + Digital in Mbarara City. Mobile Money. Boda + Instant Download.","start_url":"/","display":"standalone","background_color":"#0a1a2f","theme_color":"#0a1a2f","orientation":"portrait","icons":[{"src":"/icon-192.png","sizes":"192x192","type":"image/png","purpose":"any"},{"src":"/icon-512.png","sizes":"512x512","type":"image/png","purpose":"any"},{"src":"/icon-512.png","sizes":"512x512","type":"image/png","purpose":"maskable"}]})
 @app.route("/sw.js")
 def sw():
@@ -336,7 +335,8 @@ def change_password():
     np=request.form.get("new_password","")
     if len(np)<6: flash("Min 6 chars"); return redirect("/profile")
     c=get_db(); c.execute("UPDATE users SET password=? WHERE id=?", (generate_password_hash(np),u["id"])); c.commit(); c.close(); flash("Password changed ✅"); return redirect("/profile")
-@app.route("/add/<int:pid>")
+    
+    @app.route("/add/<int:pid>")
 def add(pid):
     try: pid=int(pid)
     except: return redirect("/shop")
@@ -453,7 +453,8 @@ def download_file(order_id, product_id):
     if not p["digital_file"] or ".." in p["digital_file"] or "/" in p["digital_file"]: return "Invalid file",400
     c=get_db(); c.execute("INSERT INTO downloads(order_id,product_id,user_phone) VALUES(?,?,?)", (order_id,product_id,o["user_phone"])); c.commit(); c.close()
     return send_from_directory(DIGITAL_FOLDER, p["digital_file"], as_attachment=True)
-@app.route("/register", methods=["GET","POST"])
+    
+    @app.route("/register", methods=["GET","POST"])
 def register():
     if request.method=="POST":
         name=clean_text(request.form.get("name",""),100); phone=clean_text(request.form.get("phone",""),20); pw=request.form.get("password",""); email=clean_text(request.form.get("email",""),100); zone=request.form.get("zone",""); vill=clean_text(request.form.get("village",""),100); land=clean_text(request.form.get("landmark",""),200)
@@ -506,7 +507,8 @@ def dashboard():
         wa=whatsapp_link(get_admin_whatsapp(), wa_order_msg(o["id"],o["customer_name"],o["items"],o["total"],o["status"],o["payment_method"])); rows+=f"<div class='card'><p><b>Order #{o['id']}</b> - {o['items']} - UGX {o['total']:,} - {o['payment_method']} - <span class='badge'>{o['status']}</span> {dl} <a class='btn-green' href='{wa}' target='_blank'>💬 WhatsApp Admin</a></p><p style='font-size:13px'><b>Customer:</b> {o['customer_name']} • {o['customer_phone']} • Alt: {o['customer_alt_phone']} • {o['customer_email']}<br><b>Address:</b> {o['address']} • Zone: {o['address_zone']} • {o['address_landmark']}<br><b>Seller:</b> {o['seller_name']} ({o['seller_phone']}) • {o['seller_business']} • Pickup: {o['seller_pickup']}<br><b>Delivery:</b> {o['delivery_option']} ({o['delivery_zone']}) Fee: {o['delivery_fee']:,}</p></div>"
     rows=rows or "<p>No orders yet.</p>"; pb=f"""<div class="card"><h2>Hello, {u['name']} 👋</h2><p><b>Phone:</b> {u['phone']} • Alt: {u['alt_phone'] or '-'} • Email: {u['email'] or '-'} • Role: {u['role']} • Plan: {u['subscription'].upper()}<br><b>Location:</b> {u['zone']} • Village: {u['village']} • Landmark: {u['landmark']} • {u['address']}<br><b>Business:</b> {u['shop_name']} • {u['business_type']} • Reg: {u['business_reg']} • TIN: {u['tin']}<br><b>Pickup:</b> {u['pickup_location']} • {u['pickup_zone']} • {u['pickup_landmark']}<br><b>MoMo:</b> {u['momo_number']} • WhatsApp: {u['whatsapp_number']} • Bank: {u['bank']} {u['bank_account']}</p><a class="btn" href="/profile">Edit Full Profile →</a></div>"""
     return base_template("Dashboard", pb+f"""<div class="card"><h3>My Orders — Full Details</h3>{rows}</div>""", u)
-@app.route("/seller")
+    
+    @app.route("/seller")
 def seller_panel():
     u=current_user()
     if not u or u["role"] not in ["seller","admin"]: return redirect("/login")
@@ -595,7 +597,8 @@ def seller_banner():
     if request.method=="POST":
         c=get_db(); c.execute("INSERT INTO banners(seller_id,title,link,amount,status) VALUES(?,?,?,?,?)", (u["id"],clean_text(request.form["title"],200),clean_text(request.form["link"],200),fee,"Pending")); c.commit(); c.close(); flash(f"Banner sent! Fee {fee}. Admin will approve."); return redirect("/seller")
     return base_template("Request Banner", f"""<div class="card"><h2>📢 Request Banner Ad</h2><p>Fee: {fee} / 7 days. Admin must approve.</p><form method="post"><input name="title" placeholder="Banner Title" required><input name="link" placeholder="Link e.g. /product/1"><button class="btn">Request Banner - {fee}</button></form></div>""", u)
-@app.route("/admin")
+    
+    @app.route("/admin")
 def admin():
     u=current_user()
     if not is_admin(u): return f"Admin only. Login {ADMIN_PHONE} / admin123",403
@@ -618,7 +621,7 @@ def admin():
     graph_json=json.dumps(gd)
     body=f"""<div class="card"><h2>👑 Admin Panel — FULL CONTROL</h2><p>Logged in as <b>{u['name']} - {u['phone']}</b> | Support: {get_support_email()} / {get_support_phone()} | WhatsApp: {get_admin_whatsapp()}</p></div>
     <div class="card"><h2>📈 Admin Earnings Progress — Last 14 Days</h2><div class="stat-grid"><div class="stat-card" style="background:#fef3c7"><small>💰 TOTAL ADMIN EARNINGS</small><b>UGX {total_admin:,}</b></div><div class="stat-card"><small>Total Sales</small><b>UGX {ts:,}</b></div><div class="stat-card"><small>Sellers Earn</small><b>UGX {tse:,}</b></div><div class="stat-card"><small>1. Commission ({rate:.0f}%)</small><b>{ec:,}</b></div><div class="stat-card"><small>2. Featured</small><b>{ef:,}</b></div><div class="stat-card"><small>3. Subscription</small><b>{es:,}</b></div><div class="stat-card"><small>4. Delivery Markup</small><b>{em:,}</b></div><div class="stat-card"><small>5. Digital Listing</small><b>{el:,}</b></div><div class="stat-card"><small>6. Banner / Ads</small><b>{eb:,}</b></div></div><p>Pending Payouts: <b>{pp:,}</b></p><canvas id="earnChart" height="120"></canvas></div>
-    <script>const gd={graph_json}; const ctx=document.getElementById('earnChart').getContext('2d'); new Chart(ctx,{{type:'bar',data:{{labels:gd.labels,[STRIPPED]
+    <script>const gd={graph_json}; const ctx=document.getElementById('earnChart').getContext('2d'); new Chart(ctx,{{type:'bar',data:{{labels:gd.labels,datasets:[{{label:'Total',data:gd.totals,backgroundColor:'#0a1a2f'}},{{label:'Commission',data:gd.commission,backgroundColor:'#ffc107'}},{{label:'Featured',data:gd.featured,backgroundColor:'#2563eb'}},{{label:'Subscription',data:gd.subscription,backgroundColor:'#16a34a'}},{{label:'Markup',data:gd.markup,backgroundColor:'#ec4899'}}]}},options:{{responsive:true,scales:{{y:{{beginAtZero:true}}}}}}}});</script>
     <div class="card" style="border:2px solid #0a1a2f"><h2>🔐 MorzePay Secrets — VISIBLE HERE — Fill All To Go Live</h2><p style="background:#fef3c7;padding:10px;border-radius:10px"><b>{morze_status}</b><br><small>Get these from <b>morzepay.com → Dashboard → API Keys / Wallet / Webhooks</b>. Paste below, Save, then Test Connection.</small></p>
     <form method="post" action="/admin/settings">
     <div class="secret-box"><h3>1️⃣ MorzePay API Key — Secret Key (sk_test_... / sk_live_...)</h3><div class="secret-row"><input id="api_key" type="password" name="morzepay_api_key" value="{cfg['api_key']}" placeholder="Paste sk_test_... or sk_live_... here"><button type="button" class="btn2" onclick="toggleSecret('api_key',this)">👁️ Show</button><button type="button" class="btn2" onclick="copySecret('api_key')">📋 Copy</button></div><small>Current: {morze_mask(cfg['api_key']) if cfg['api_key'] else '❌ EMPTY — Paste key'}</small></div>
@@ -633,18 +636,11 @@ def admin():
     <p style="font-size:12px;color:#666">MorzePay Mode: {cfg['mode']} | Zones: {len(MBARARA_ZONES)} | Webhook URL: {cfg['callback_url']}</p></div>
     <div class="card"><h3>📊 Earnings History — All 6 Ways</h3>{earn_rows}</div><div class="card"><h3>📢 Banners</h3>{banner_rows}</div><div class="card"><h3>💸 Payouts</h3>{payout_rows}</div><div class="card"><h3>👥 All Users — Full Profiles</h3>{user_rows}</div><div class="card"><h3>📦 All Products</h3>{prows}</div><div class="card"><h3>🧾 All Orders — Full Details</h3>{orows}</div>"""
     return base_template("Admin", body, u)
-@app.route("/admin/settings", methods=["POST"])
+    
+    @app.route("/admin/settings", methods=["POST"])
 def admin_settings():
     u=current_user()
     if not is_admin(u): return "Admin only",403
-    keys = ["morzepay_api_key","morzepay_publishable_key","morzepay_merchant_id","morzepay_wallet_id","morzepay_webhook_secret"]
-
-if __name__ == "__main__":
-    init_db()
-    port = int(os.environ.get("PORT", 5000))
-    app.run(host="0.0.0.0", port=port)
-
-
     keys=["morzepay_api_key","morzepay_publishable_key","morzepay_merchant_id","morzepay_wallet_id","morzepay_webhook_secret","morzepay_base_url","morzepay_mode","morzepay_success_url","morzepay_cancel_url","morzepay_callback_url","admin_whatsapp","support_whatsapp","support_email","support_phone","site_name","announcement","commission_rate","featured_fee","featured_days","subscription_pro_price","subscription_pro_days","digital_listing_fee","digital_listing_enabled","banner_fee","banner_days","boda_town_fee","boda_near_fee","boda_outskirt_fee","boda_cost_town","boda_cost_near","boda_cost_outskirt","delivery_markup_enabled"]
     for k in keys:
         if k in request.form: set_setting(k, clean_text(request.form[k],500))
@@ -757,8 +753,6 @@ def admin_mark_paid(oid):
 def uploaded(name):
     if ".." in name or "/" in name or "\\" in name: return "Invalid",400
     return send_from_directory(UPLOAD_FOLDER, name)
-
-# ✅ RENDER READY — 3 LINES CHANGED
 if __name__=="__main__":
     port = int(os.environ.get("PORT", 5000))
     app.run(host="0.0.0.0", port=port)
