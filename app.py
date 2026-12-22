@@ -644,7 +644,7 @@ if __name__ == "__main__":
     port = int(os.environ.get("PORT", 5000))
     app.run(host="0.0.0.0", port=port)
 
-```python
+
     keys=["morzepay_api_key","morzepay_publishable_key","morzepay_merchant_id","morzepay_wallet_id","morzepay_webhook_secret","morzepay_base_url","morzepay_mode","morzepay_success_url","morzepay_cancel_url","morzepay_callback_url","admin_whatsapp","support_whatsapp","support_email","support_phone","site_name","announcement","commission_rate","featured_fee","featured_days","subscription_pro_price","subscription_pro_days","digital_listing_fee","digital_listing_enabled","banner_fee","banner_days","boda_town_fee","boda_near_fee","boda_outskirt_fee","boda_cost_town","boda_cost_near","boda_cost_outskirt","delivery_markup_enabled"]
     for k in keys:
         if k in request.form: set_setting(k, clean_text(request.form[k],500))
