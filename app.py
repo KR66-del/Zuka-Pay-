@@ -336,7 +336,7 @@ def change_password():
     if len(np)<6: flash("Min 6 chars"); return redirect("/profile")
     c=get_db(); c.execute("UPDATE users SET password=? WHERE id=?", (generate_password_hash(np),u["id"])); c.commit(); c.close(); flash("Password changed ✅"); return redirect("/profile")
     
-    @app.route("/add/<int:pid>")
+@app.route("/add/<int:pid>")
 def add(pid):
     try: pid=int(pid)
     except: return redirect("/shop")
@@ -454,7 +454,7 @@ def download_file(order_id, product_id):
     c=get_db(); c.execute("INSERT INTO downloads(order_id,product_id,user_phone) VALUES(?,?,?)", (order_id,product_id,o["user_phone"])); c.commit(); c.close()
     return send_from_directory(DIGITAL_FOLDER, p["digital_file"], as_attachment=True)
     
-    @app.route("/register", methods=["GET","POST"])
+@app.route("/register", methods=["GET","POST"])
 def register():
     if request.method=="POST":
         name=clean_text(request.form.get("name",""),100); phone=clean_text(request.form.get("phone",""),20); pw=request.form.get("password",""); email=clean_text(request.form.get("email",""),100); zone=request.form.get("zone",""); vill=clean_text(request.form.get("village",""),100); land=clean_text(request.form.get("landmark",""),200)
@@ -508,7 +508,7 @@ def dashboard():
     rows=rows or "<p>No orders yet.</p>"; pb=f"""<div class="card"><h2>Hello, {u['name']} 👋</h2><p><b>Phone:</b> {u['phone']} • Alt: {u['alt_phone'] or '-'} • Email: {u['email'] or '-'} • Role: {u['role']} • Plan: {u['subscription'].upper()}<br><b>Location:</b> {u['zone']} • Village: {u['village']} • Landmark: {u['landmark']} • {u['address']}<br><b>Business:</b> {u['shop_name']} • {u['business_type']} • Reg: {u['business_reg']} • TIN: {u['tin']}<br><b>Pickup:</b> {u['pickup_location']} • {u['pickup_zone']} • {u['pickup_landmark']}<br><b>MoMo:</b> {u['momo_number']} • WhatsApp: {u['whatsapp_number']} • Bank: {u['bank']} {u['bank_account']}</p><a class="btn" href="/profile">Edit Full Profile →</a></div>"""
     return base_template("Dashboard", pb+f"""<div class="card"><h3>My Orders — Full Details</h3>{rows}</div>""", u)
     
-    @app.route("/seller")
+@app.route("/seller")
 def seller_panel():
     u=current_user()
     if not u or u["role"] not in ["seller","admin"]: return redirect("/login")
@@ -598,7 +598,7 @@ def seller_banner():
         c=get_db(); c.execute("INSERT INTO banners(seller_id,title,link,amount,status) VALUES(?,?,?,?,?)", (u["id"],clean_text(request.form["title"],200),clean_text(request.form["link"],200),fee,"Pending")); c.commit(); c.close(); flash(f"Banner sent! Fee {fee}. Admin will approve."); return redirect("/seller")
     return base_template("Request Banner", f"""<div class="card"><h2>📢 Request Banner Ad</h2><p>Fee: {fee} / 7 days. Admin must approve.</p><form method="post"><input name="title" placeholder="Banner Title" required><input name="link" placeholder="Link e.g. /product/1"><button class="btn">Request Banner - {fee}</button></form></div>""", u)
     
-    @app.route("/admin")
+@app.route("/admin")
 def admin():
     u=current_user()
     if not is_admin(u): return f"Admin only. Login {ADMIN_PHONE} / admin123",403
@@ -637,7 +637,7 @@ def admin():
     <div class="card"><h3>📊 Earnings History — All 6 Ways</h3>{earn_rows}</div><div class="card"><h3>📢 Banners</h3>{banner_rows}</div><div class="card"><h3>💸 Payouts</h3>{payout_rows}</div><div class="card"><h3>👥 All Users — Full Profiles</h3>{user_rows}</div><div class="card"><h3>📦 All Products</h3>{prows}</div><div class="card"><h3>🧾 All Orders — Full Details</h3>{orows}</div>"""
     return base_template("Admin", body, u)
     
-    @app.route("/admin/settings", methods=["POST"])
+@app.route("/admin/settings", methods=["POST"])
 def admin_settings():
     u=current_user()
     if not is_admin(u): return "Admin only",403
