@@ -5,6 +5,7 @@ import mimetypes
 import sqlite3
 import secrets
 import re
+import shutil
 from pathlib import Path
 from datetime import datetime, timedelta
 from functools import wraps
@@ -26,15 +27,59 @@ from markupsafe import escape
 # ============================================================
 
 app = Flask(__name__)
-app.secret_key = os.environ.get("SECRET_KEY") or secrets.token_hex(32)
+IS_RENDER = os.environ.get("RENDER", "").lower() == "true"
+DATA_DIR = Path(os.environ.get("ZUKAPAY_DATA_DIR", "/var/data" if IS_RENDER else Path(__file__).resolve().parent))
+DATA_DIR.mkdir(parents=True, exist_ok=True)
+
+# Render's application filesystem is temporary. Use its persistent disk path by
+# default, while still allowing DATABASE_PATH to point at an existing database.
+_db_env = os.environ.get("DATABASE_PATH", "").strip()
+if IS_RENDER:
+    # Relative Render paths are redirected onto the persistent disk as well.
+    _db_setting = str((DATA_DIR / _db_env) if _db_env and not Path(_db_env).is_absolute() else (Path(_db_env) if _db_env else DATA_DIR / "zuka.db"))
+else:
+    _db_setting = _db_env or "zuka.db"
+DB_PATH = str(Path(_db_setting).expanduser().resolve())
+Path(DB_PATH).parent.mkdir(parents=True, exist_ok=True)
+
+# Keep the login/session signing key stable across restarts. On Render, store a
+# generated key on the persistent disk if SECRET_KEY has not been configured.
+_configured_secret = os.environ.get("SECRET_KEY", "").strip()
+if _configured_secret:
+    app.secret_key = _configured_secret
+elif IS_RENDER:
+    _secret_file = DATA_DIR / ".zukapay_secret_key"
+    if _secret_file.exists():
+        app.secret_key = _secret_file.read_text().strip()
+    else:
+        _generated_secret = secrets.token_urlsafe(48)
+        _secret_file.write_text(_generated_secret)
+        try:
+            _secret_file.chmod(0o600)
+        except OSError:
+            pass
+        app.secret_key = _generated_secret
+    print("ZukaPay: using persistent-disk session key; set SECRET_KEY in Render for explicit key management.")
+else:
+    app.secret_key = secrets.token_urlsafe(48)
+
 app.config["SESSION_COOKIE_HTTPONLY"] = True
 app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
-app.config["SESSION_COOKIE_SECURE"] = os.environ.get("COOKIE_SECURE", "0") == "1"
+app.config["SESSION_COOKIE_SECURE"] = os.environ.get("COOKIE_SECURE", "1" if IS_RENDER else "0") == "1"
+app.config["PERMANENT_SESSION_LIFETIME"] = timedelta(days=30)
 app.config["MAX_CONTENT_LENGTH"] = 550 * 1024 * 1024
 
-DB_PATH = os.environ.get("DATABASE_PATH", "zuka.db")
-if os.path.dirname(DB_PATH):
-    os.makedirs(os.path.dirname(DB_PATH), exist_ok=True)
+# One-time migration from the old default database beside app.py, if present.
+_legacy_db = Path(__file__).resolve().parent / "zuka.db"
+if not Path(DB_PATH).exists() and _legacy_db.exists() and _legacy_db.resolve() != Path(DB_PATH):
+    shutil.copy2(_legacy_db, DB_PATH)
+    for suffix in ("-wal", "-shm"):
+        sidecar = Path(str(_legacy_db) + suffix)
+        if sidecar.exists():
+            shutil.copy2(sidecar, str(DB_PATH) + suffix)
+    print(f"ZukaPay: copied existing database to persistent location {DB_PATH}")
+if IS_RENDER and not os.environ.get("DATABASE_PATH"):
+    print("ZukaPay: DATABASE_PATH defaults to /var/data/zuka.db. Ensure your Render persistent disk is mounted at /var/data.")
 
 # ===== ZUKAPAY ADMIN EARNING SETTINGS - CHANGE HERE =====
 # Change this to 0.05 for 5% or 0.15 for 15%
@@ -178,7 +223,7 @@ LAYOUT = """
 {% if user and user.role=='admin' %}<a href="{{ url_for('admin') }}">Admin</a>{% endif %}
 {% if not user %}<a class="join-link" href="{{ url_for('register') }}">Join ZukaPay</a>{% endif %}
 </nav></div><div style="max-width:1240px;margin:5px auto 0;font-size:11px;font-weight:800">📍 Mbarara, Uganda</div>
-{% if user and user.role=='admin' %}<nav class="rolebar"><a href="/admin">Overview</a><a href="/admin/orders">Orders</a><a href="/admin/products">Products</a><a href="/admin/users">Users</a><a href="/admin/payouts">Payouts</a><a href="/admin/revenue-requests">Payments</a><a href="/admin/settings">Settings</a><a href="/admin/banners">Homepage Banners</a><a href="/admin/reports">Reports</a><a href="/admin/delivery">Dispatch</a><a href="/admin/riders">Riders</a><a href="/admin/verification">Verify Sellers</a><a href="/admin/support">Support</a><a href="/admin/audit">Audit Log</a><a href="/admin/stock-alerts">Stock Alerts</a><a href="/admin/refunds">Refunds</a><a href="/admin/export/orders.csv">Export Orders</a><a href="/admin/export/sellers.csv">Export Sellers</a></nav>{% elif user and user.role=='seller' %}<nav class="rolebar"><a href="/seller">Seller dashboard</a><a href="/seller/orders">Buyer orders</a><a href="/seller/boost">Promote products</a><a href="/seller/upgrade">Premium plan</a><a href="/seller/verification">Verification</a><a href="/messages">Messages</a><a href="/support">Support</a><a href="/notifications">Notifications</a><a href="/wishlist">Wishlist</a><a href="/orders">Orders</a></nav>{% elif user %}<nav class="rolebar"><a href="/">Shop</a><a href="/orders">My orders</a><a href="/cart">My cart</a><a href="/wishlist">Wishlist</a><a href="/notifications">Alerts</a><a href="/support">Support</a></nav>{% endif %}
+{% if user and user.role=='admin' %}<nav class="rolebar"><a href="/admin">Overview</a><a href="/admin/orders">Orders</a><a href="/admin/products">Products</a><a href="/admin/users">Users</a><a href="/admin/payouts">Payouts</a><a href="/admin/revenue-requests">Payments</a><a href="/admin/settings">Settings</a><a href="/admin/banners">Homepage Banners</a><a href="/admin/reports">Reports</a><a href="/admin/delivery">Dispatch</a><a href="/admin/riders">Riders</a><a href="/admin/verification">Verify Sellers</a><a href="/admin/support">Support</a><a href="/admin/audit">Audit Log</a><a href="/admin/stock-alerts">Stock Alerts</a><a href="/admin/refunds">Refunds</a><a href="/admin/export/orders.csv">Export Orders</a><a href="/admin/export/sellers.csv">Export Sellers</a></nav>{% elif user and user.role=='seller' %}<nav class="rolebar"><a href="/seller">Seller dashboard</a><a href="/seller/orders">Buyer orders</a><a href="/seller/boost">Promote products</a><a href="/seller/upgrade">Premium plan</a><a href="/seller/verification">Verification</a><a href="/messages">Messages</a><a href="/support">Support</a><a href="/notifications">Notifications</a><a href="/wishlist">Wishlist</a><a href="/orders">Orders</a><a href="/logout">Logout</a></nav>{% elif user %}<nav class="rolebar"><a href="/">Shop</a><a href="/orders">My orders</a><a href="/cart">My cart</a><a href="/wishlist">Wishlist</a><a href="/notifications">Alerts</a><a href="/support">Support</a><a href="/logout">Logout</a></nav>{% endif %}
 </header>
 <main>
 {% with messages=get_flashed_messages() %}{% for m in messages %}<div class="flash">{{ m }}</div>{% endfor %}{% endwith %}
@@ -202,13 +247,15 @@ if('serviceWorker' in navigator){window.addEventListener('load',()=>navigator.se
 """
 
 def db():
-    con = sqlite3.connect(DB_PATH)
+    con = sqlite3.connect(DB_PATH, timeout=30)
     con.row_factory = sqlite3.Row
     con.execute("PRAGMA foreign_keys=ON")
+    con.execute("PRAGMA busy_timeout=10000")
     return con
 
 def init_db():
     with db() as c:
+        c.execute("PRAGMA journal_mode=WAL")
         c.executescript("""
         CREATE TABLE IF NOT EXISTS users(
           id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT NOT NULL,phone TEXT UNIQUE NOT NULL,
@@ -249,7 +296,7 @@ def init_db():
         """)
         # Upgrade existing SQLite databases without deleting user data.
         migrations = {
-            "users": {"is_premium": "INTEGER DEFAULT 0", "premium_until": "TEXT", "total_earned": "INTEGER DEFAULT 0", "zone": "TEXT DEFAULT ''", "landmark": "TEXT DEFAULT ''", "house_address": "TEXT DEFAULT ''", "boda_phone": "TEXT DEFAULT ''", "shop_name": "TEXT DEFAULT ''", "shop_location": "TEXT DEFAULT ''", "shop_category": "TEXT DEFAULT ''", "shop_zone": "TEXT DEFAULT ''", "shop_landmark": "TEXT DEFAULT ''", "shop_address": "TEXT DEFAULT ''", "shop_maps_url": "TEXT DEFAULT ''", "business_hours": "TEXT DEFAULT ''", "pickup_instructions": "TEXT DEFAULT ''"},
+            "users": {"deleted_at": "TEXT DEFAULT ''", "is_premium": "INTEGER DEFAULT 0", "premium_until": "TEXT", "total_earned": "INTEGER DEFAULT 0", "zone": "TEXT DEFAULT ''", "landmark": "TEXT DEFAULT ''", "house_address": "TEXT DEFAULT ''", "boda_phone": "TEXT DEFAULT ''", "shop_name": "TEXT DEFAULT ''", "shop_location": "TEXT DEFAULT ''", "shop_category": "TEXT DEFAULT ''", "shop_zone": "TEXT DEFAULT ''", "shop_landmark": "TEXT DEFAULT ''", "shop_address": "TEXT DEFAULT ''", "shop_maps_url": "TEXT DEFAULT ''", "business_hours": "TEXT DEFAULT ''", "pickup_instructions": "TEXT DEFAULT ''"},
             "products": {"digital_file_path": "TEXT DEFAULT ''", "digital_file_name": "TEXT DEFAULT ''", "digital_file_size": "INTEGER DEFAULT 0", "digital_kind": "TEXT DEFAULT 'ebook'", "is_boosted": "INTEGER DEFAULT 0", "boost_until": "TEXT", "status": "TEXT DEFAULT 'approved'", "is_active": "INTEGER DEFAULT 1", "type": "TEXT DEFAULT 'physical'", "code": "TEXT DEFAULT ''", "views": "INTEGER DEFAULT 0", "is_featured": "INTEGER DEFAULT 0", "is_flagged": "INTEGER DEFAULT 0", "rejection_reason": "TEXT DEFAULT ''"},
             "orders": {"digital_downloaded_at": "TEXT DEFAULT ''", "digital_download_token": "TEXT DEFAULT ''", "digital_file_path": "TEXT DEFAULT ''", "digital_file_name": "TEXT DEFAULT ''", "boda_profit": "INTEGER DEFAULT 0", "commission_earned": "INTEGER DEFAULT 0", "landmark": "TEXT DEFAULT ''", "house_address": "TEXT DEFAULT ''", "boda_phone": "TEXT DEFAULT ''", "delivery_type": "TEXT DEFAULT 'boda'", "estimated_time": "TEXT DEFAULT ''"},
             "payouts": {"fee": "INTEGER DEFAULT 0", "net_amount": "INTEGER DEFAULT 0", "pay_method": "TEXT DEFAULT 'MTN MoMo Pay'"},
@@ -390,7 +437,7 @@ def current_user():
     uid = session.get("uid")
     if not uid: return None
     with db() as c:
-        return c.execute("SELECT * FROM users WHERE id=?", (uid,)).fetchone()
+        return c.execute("SELECT * FROM users WHERE id=? AND COALESCE(deleted_at,'')=''", (uid,)).fetchone()
 
 def cart_data():
     return session.get("cart", {})
@@ -561,9 +608,9 @@ def register():
 def login():
     if request.method=="POST":
         phone=clean_phone(request.form.get("phone")); password=request.form.get("password","")
-        with db() as c: u=c.execute("SELECT * FROM users WHERE phone=?",(phone,)).fetchone()
+        with db() as c: u=c.execute("SELECT * FROM users WHERE phone=? AND COALESCE(deleted_at,'')=''",(phone,)).fetchone()
         if not u:
-            flash("Invalid phone or password.")
+            flash("Invalid phone or password. If you closed this account, please register again.")
         elif u["suspended"]:
             flash("This account has been suspended. Contact support.")
         elif u["locked_until"] and datetime.fromisoformat(u["locked_until"])>datetime.utcnow():
@@ -575,7 +622,7 @@ def login():
             flash("Invalid phone or password.")
         else:
             with db() as c: c.execute("UPDATE users SET failed=0,locked_until=NULL WHERE id=?",(u["id"],))
-            session.clear(); session["uid"]=u["id"]
+            session.clear(); session.permanent=True; session["uid"]=u["id"]
             return redirect(url_for("admin" if u["role"]=="admin" else "seller" if u["role"]=="seller" else "home"))
     return page("""<section class="panel"><h2>Login</h2><form method="post" class="stack">
     <label class="field">Phone<input name="phone" required></label><label class="field">Password<input name="password" type="password" required></label>
@@ -625,7 +672,37 @@ def account():
         <label class="field">Business opening hours<input name="business_hours" maxlength="100" value="{escape(u['business_hours'] or '')}" placeholder="e.g. Mon-Sat, 8:00am-7:00pm"></label>
         <label class="field">Pickup instructions (optional)<textarea name="pickup_instructions" rows="2" maxlength="220" placeholder="Instructions for riders and customers">{escape(u['pickup_instructions'] or '')}</textarea></label></div>'''
     current_shop=f'''<div class="location-card"><b>📍 Current pickup point</b><p>{escape(u['shop_name'] or '')}</p><p>{escape(u['shop_address'] or u['shop_location'] or 'Not set')} · {escape(u['shop_zone'] or '')}</p><p class="subtle">{escape(u['shop_landmark'] or '')}</p><div class="location-actions">{('<a class="btn dark" target="_blank" rel="noopener" href="'+escape(u['shop_maps_url'])+'">Open map</a>') if u['shop_maps_url'] else ''}<a class="btn" href="#business-location">Edit pickup point</a></div></div>''' if u["role"]=="seller" else ""
-    return page(f'''<h1>My Account & Locations</h1><p class="subtle">Keep your contact and pickup details accurate so customers and riders can find you.</p>{current_shop}<section class="panel"><h2>Personal delivery address</h2><form method="post" class="stack"><label class="field">Your delivery zone<select name="zone" required>{zone_options(u['zone'] or '')}</select></label><label class="field">Landmark<input name="landmark" value="{escape(u['landmark'] or '')}" required></label><label class="field">Detailed home address<input name="house_address" value="{escape(u['house_address'] or '')}" required></label><label class="field">Boda / delivery contact<input name="boda_phone" value="{escape(u['boda_phone'] or u['phone'])}" required></label>{shop_fields}<button class="btn">Save profile & locations</button></form></section>''')
+    return page(f'''<h1>My Account & Locations</h1><p class="subtle">Keep your contact and pickup details accurate so customers and riders can find you.</p>{current_shop}<section class="panel"><h2>Personal delivery address</h2><form method="post" class="stack"><label class="field">Your delivery zone<select name="zone" required>{zone_options(u['zone'] or '')}</select></label><label class="field">Landmark<input name="landmark" value="{escape(u['landmark'] or '')}" required></label><label class="field">Detailed home address<input name="house_address" value="{escape(u['house_address'] or '')}" required></label><label class="field">Boda / delivery contact<input name="boda_phone" value="{escape(u['boda_phone'] or u['phone'])}" required></label>{shop_fields}<button class="btn">Save profile & locations</button></form></section><section class="panel" style="border:2px solid #ffb7b7"><h2>Close your account</h2><p>Buyers and sellers can close their login access. ZukaPay will deactivate seller listings and anonymise the personal profile while retaining order, payment and payout records needed for accounting and support.</p><a class="btn red" href="/account/delete">Delete my account</a></section>''')
+
+@app.route("/account/delete", methods=["GET", "POST"])
+@login_required
+def delete_account():
+    u = current_user()
+    if not u or u["role"] == "admin":
+        abort(403)
+    if request.method == "POST":
+        password = request.form.get("password", "")
+        confirmation = request.form.get("confirmation", "").strip()
+        if not check_password_hash(u["password"], password):
+            flash("Password was not correct. Your account has not been changed.")
+        elif confirmation != "DELETE":
+            flash("Type DELETE exactly to confirm account closure.")
+        else:
+            now = datetime.utcnow().isoformat()
+            replacement_phone = f"closed-{u['id']}-{secrets.token_hex(5)}"
+            with db() as c:
+                # Keep transactions linked to the account for accounting and disputes.
+                if u["role"] == "seller":
+                    c.execute("UPDATE products SET active=0,is_active=0,status='removed' WHERE seller_id=?", (u["id"],))
+                c.execute("DELETE FROM favorites WHERE user_id=?", (u["id"],))
+                c.execute("DELETE FROM notifications WHERE user_id=?", (u["id"],))
+                c.execute("UPDATE users SET name=?,phone=?,password=?,suspended=1,deleted_at=?,zone='',landmark='',house_address='',boda_phone='',shop_name='',shop_location='',shop_category='',shop_zone='',shop_landmark='',shop_address='',shop_maps_url='',business_hours='',pickup_instructions='',seller_verified=0 WHERE id=?",
+                    (f"Closed account #{u['id']}", replacement_phone, generate_password_hash(secrets.token_urlsafe(48)), now, u["id"]))
+            session.clear()
+            flash("Your ZukaPay account has been closed. Existing order and payment records remain retained for accounting and support.")
+            return redirect(url_for("home"))
+    return page("""<section class="panel" style="max-width:620px;margin:20px auto;border:2px solid #ffb7b7"><h1>Close your ZukaPay account</h1><p>This action signs you out and disables this account. Seller listings will be removed from the shop. Existing orders, payments, commissions and payout records will be retained so transactions remain traceable.</p><p><b>This cannot be undone from the website.</b> You can register a new account later using your phone number.</p><form method="post" class="stack"><label class="field">Confirm your current password<input type="password" name="password" required autocomplete="current-password"></label><label class="field">Type DELETE to confirm<input name="confirmation" required autocomplete="off" placeholder="DELETE"></label><button class="btn red" type="submit" onclick="return confirm('Close your ZukaPay account? This cannot be undone.')">Permanently close my account</button></form><a class="btn light" href="/account" style="margin-top:10px">Cancel and return to account</a></section>""")
+
 
 @app.route("/seller/location")
 @seller_required
