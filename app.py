@@ -28,7 +28,18 @@ from markupsafe import escape
 
 app = Flask(__name__)
 IS_RENDER = os.environ.get("RENDER", "").lower() == "true"
-DATA_DIR = Path(os.environ.get("ZUKAPAY_DATA_DIR", "/var/data" if IS_RENDER else Path(__file__).resolve().parent))
+# Render Free services do not support persistent disks. Use a writable
+# temporary directory by default so the service can boot on Free. Data in
+# this directory is EPHEMERAL and will be lost on a fresh instance/redeploy.
+# When a persistent database is configured later, set ZUKAPAY_DATA_DIR to
+# its mounted path (or DATABASE_PATH to an absolute database path).
+if os.environ.get("ZUKAPAY_DATA_DIR", "").strip():
+    _default_data_dir = os.environ["ZUKAPAY_DATA_DIR"].strip()
+elif IS_RENDER:
+    _default_data_dir = "/tmp/zukapay-data"
+else:
+    _default_data_dir = str(Path(__file__).resolve().parent / "instance")
+DATA_DIR = Path(_default_data_dir).expanduser()
 DATA_DIR.mkdir(parents=True, exist_ok=True)
 
 # Render's application filesystem is temporary. Use its persistent disk path by
@@ -59,7 +70,7 @@ elif IS_RENDER:
         except OSError:
             pass
         app.secret_key = _generated_secret
-    print("ZukaPay: using persistent-disk session key; set SECRET_KEY in Render for explicit key management.")
+    print("ZukaPay: generated a local session key. Set SECRET_KEY in Render to keep sessions stable across restarts.")
 else:
     app.secret_key = secrets.token_urlsafe(48)
 
@@ -79,7 +90,7 @@ if not Path(DB_PATH).exists() and _legacy_db.exists() and _legacy_db.resolve() !
             shutil.copy2(sidecar, str(DB_PATH) + suffix)
     print(f"ZukaPay: copied existing database to persistent location {DB_PATH}")
 if IS_RENDER and not os.environ.get("DATABASE_PATH"):
-    print("ZukaPay: DATABASE_PATH defaults to /var/data/zuka.db. Ensure your Render persistent disk is mounted at /var/data.")
+    print("ZukaPay: using temporary SQLite at " + DB_PATH + ". Render Free has no persistent disk; accounts and uploads may be lost after a restart/redeploy. Configure a hosted database before production use.")
 
 # ===== ZUKAPAY ADMIN EARNING SETTINGS - CHANGE HERE =====
 # Change this to 0.05 for 5% or 0.15 for 15%
@@ -339,9 +350,7 @@ def init_db():
         admin_name = os.environ.get("ADMIN_NAME", "K.COMICS").strip() or "K.COMICS"
         admin_phone = clean_phone(os.environ.get("ADMIN_PHONE", "0764578583"))
         admin_password = os.environ.get("ADMIN_PASSWORD", "")
-        if admin_password:
-            if len(admin_password) < 12:
-                raise RuntimeError("ADMIN_PASSWORD must be at least 12 characters.")
+        if admin_password and len(admin_password) >= 12:
             existing_admin = c.execute("SELECT id FROM users WHERE phone=?", (admin_phone,)).fetchone()
             hashed_admin_password = generate_password_hash(admin_password)
             if existing_admin:
@@ -350,6 +359,8 @@ def init_db():
             else:
                 c.execute("INSERT INTO users(name,phone,password,role,created) VALUES(?,?,?,?,?)",
                           (admin_name, admin_phone, hashed_admin_password, "admin", datetime.utcnow().isoformat()))
+        elif admin_password:
+            print("ZukaPay: ADMIN_PASSWORD is shorter than 12 characters; skipped admin bootstrap so the web service can still start. Set a stronger value in Render.")
         else:
             print("ZukaPay: ADMIN_PASSWORD is not set. Configure it in Render to provision the K.COMICS administrator account.")
 
