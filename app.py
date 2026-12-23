@@ -12,7 +12,7 @@ from urllib.parse import quote
 
 from flask import (
     Flask, request, redirect, url_for, session, flash,
-    render_template_string, abort
+    render_template_string, abort, send_file
 )
 from werkzeug.security import generate_password_hash, check_password_hash
 from werkzeug.utils import secure_filename
@@ -30,6 +30,7 @@ app.secret_key = os.environ.get("SECRET_KEY") or secrets.token_hex(32)
 app.config["SESSION_COOKIE_HTTPONLY"] = True
 app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
 app.config["SESSION_COOKIE_SECURE"] = os.environ.get("COOKIE_SECURE", "0") == "1"
+app.config["MAX_CONTENT_LENGTH"] = 550 * 1024 * 1024
 
 DB_PATH = os.environ.get("DATABASE_PATH", "zuka.db")
 if os.path.dirname(DB_PATH):
@@ -249,9 +250,9 @@ def init_db():
         # Upgrade existing SQLite databases without deleting user data.
         migrations = {
             "users": {"is_premium": "INTEGER DEFAULT 0", "premium_until": "TEXT", "total_earned": "INTEGER DEFAULT 0", "zone": "TEXT DEFAULT ''", "landmark": "TEXT DEFAULT ''", "house_address": "TEXT DEFAULT ''", "boda_phone": "TEXT DEFAULT ''", "shop_name": "TEXT DEFAULT ''", "shop_location": "TEXT DEFAULT ''", "shop_category": "TEXT DEFAULT ''", "shop_zone": "TEXT DEFAULT ''", "shop_landmark": "TEXT DEFAULT ''", "shop_address": "TEXT DEFAULT ''", "shop_maps_url": "TEXT DEFAULT ''", "business_hours": "TEXT DEFAULT ''", "pickup_instructions": "TEXT DEFAULT ''"},
-            "products": {"is_boosted": "INTEGER DEFAULT 0", "boost_until": "TEXT", "status": "TEXT DEFAULT 'approved'", "is_active": "INTEGER DEFAULT 1", "type": "TEXT DEFAULT 'physical'", "code": "TEXT DEFAULT ''", "views": "INTEGER DEFAULT 0", "is_featured": "INTEGER DEFAULT 0", "is_flagged": "INTEGER DEFAULT 0", "rejection_reason": "TEXT DEFAULT ''"},
-            "orders": {"boda_profit": "INTEGER DEFAULT 0", "commission_earned": "INTEGER DEFAULT 0", "landmark": "TEXT DEFAULT ''", "house_address": "TEXT DEFAULT ''", "boda_phone": "TEXT DEFAULT ''", "delivery_type": "TEXT DEFAULT 'boda'", "estimated_time": "TEXT DEFAULT ''"},
-            "payouts": {"fee": "INTEGER DEFAULT 0", "net_amount": "INTEGER DEFAULT 0"},
+            "products": {"digital_file_path": "TEXT DEFAULT ''", "digital_file_name": "TEXT DEFAULT ''", "digital_file_size": "INTEGER DEFAULT 0", "digital_kind": "TEXT DEFAULT 'ebook'", "is_boosted": "INTEGER DEFAULT 0", "boost_until": "TEXT", "status": "TEXT DEFAULT 'approved'", "is_active": "INTEGER DEFAULT 1", "type": "TEXT DEFAULT 'physical'", "code": "TEXT DEFAULT ''", "views": "INTEGER DEFAULT 0", "is_featured": "INTEGER DEFAULT 0", "is_flagged": "INTEGER DEFAULT 0", "rejection_reason": "TEXT DEFAULT ''"},
+            "orders": {"digital_downloaded_at": "TEXT DEFAULT ''", "digital_download_token": "TEXT DEFAULT ''", "digital_file_path": "TEXT DEFAULT ''", "digital_file_name": "TEXT DEFAULT ''", "boda_profit": "INTEGER DEFAULT 0", "commission_earned": "INTEGER DEFAULT 0", "landmark": "TEXT DEFAULT ''", "house_address": "TEXT DEFAULT ''", "boda_phone": "TEXT DEFAULT ''", "delivery_type": "TEXT DEFAULT 'boda'", "estimated_time": "TEXT DEFAULT ''"},
+            "payouts": {"fee": "INTEGER DEFAULT 0", "net_amount": "INTEGER DEFAULT 0", "pay_method": "TEXT DEFAULT 'MTN MoMo Pay'"},
             "boosts": {"pay_method": "TEXT DEFAULT 'MTN MoMo Pay'"},
             "subscriptions": {"pay_method": "TEXT DEFAULT 'MTN MoMo Pay'"},
             "listing_payments": {"pay_method": "TEXT DEFAULT 'MTN MoMo Pay'"},
@@ -269,6 +270,7 @@ def init_db():
         c.execute("UPDATE products SET is_active=COALESCE(active,1) WHERE is_active IS NULL OR (is_active=1 AND active=0)")
         c.execute("UPDATE products SET status=CASE WHEN active=1 THEN 'approved' ELSE 'pending' END WHERE status IS NULL OR status='' OR (status='approved' AND active=0)")
         c.execute("UPDATE products SET type='digital' WHERE is_digital=1 AND type='physical'")
+        c.execute("UPDATE products SET stock=999999 WHERE is_digital=1 AND stock<=0")
         c.execute("UPDATE products SET code=COALESCE(digital_code,'') WHERE code IS NULL OR code=''")
         for name in DEFAULT_CATEGORIES:
             c.execute("INSERT OR IGNORE INTO categories(name) VALUES(?)", (name,))
@@ -440,7 +442,7 @@ def maintenance_gate():
 @app.route("/")
 def home():
     q=request.args.get("q","").strip(); category=request.args.get("category","").strip(); sort=request.args.get("sort","new")
-    sql="SELECT p.*,u.name AS seller_name,u.is_premium,u.premium_until FROM products p LEFT JOIN users u ON p.seller_id=u.id WHERE p.active=1 AND p.status='approved' AND p.is_active=1 AND p.stock>0"; args=[]
+    sql="SELECT p.*,u.name AS seller_name,u.is_premium,u.premium_until FROM products p LEFT JOIN users u ON p.seller_id=u.id WHERE p.active=1 AND p.status='approved' AND p.is_active=1 AND (p.is_digital=1 OR p.stock>0)"; args=[]
     if q: sql+=" AND (p.name LIKE ? OR p.description LIKE ? OR u.name LIKE ? OR u.shop_name LIKE ?)"; args += [f"%{q}%",f"%{q}%",f"%{q}%",f"%{q}%"]
     if category: sql+=" AND p.category=?"; args.append(category)
     if sort=="low": sql+=" ORDER BY p.price ASC"
@@ -654,8 +656,8 @@ def admin_user_location(uid):
 @app.route("/product/<int:pid>")
 def product(pid):
     with db() as c:
-        p=c.execute("SELECT p.*,u.name seller_name,u.phone seller_phone,u.shop_name,u.shop_location,u.zone seller_zone,u.shop_zone,u.shop_landmark,u.shop_address,u.shop_maps_url,u.business_hours,u.pickup_instructions,u.seller_verified FROM products p LEFT JOIN users u ON p.seller_id=u.id WHERE p.id=? AND p.status='approved' AND p.is_active=1 AND p.stock>0 AND p.active=1",(pid,)).fetchone()
-        related=c.execute("SELECT * FROM products WHERE status='approved' AND is_active=1 AND active=1 AND stock>0 AND category=? AND id!=? LIMIT 4",(p["category"],pid)).fetchall() if p else []
+        p=c.execute("SELECT p.*,u.name seller_name,u.phone seller_phone,u.shop_name,u.shop_location,u.zone seller_zone,u.shop_zone,u.shop_landmark,u.shop_address,u.shop_maps_url,u.business_hours,u.pickup_instructions,u.seller_verified FROM products p LEFT JOIN users u ON p.seller_id=u.id WHERE p.id=? AND p.status='approved' AND p.is_active=1 AND (p.is_digital=1 OR p.stock>0) AND p.active=1",(pid,)).fetchone()
+        related=c.execute("SELECT * FROM products WHERE status='approved' AND is_active=1 AND active=1 AND (is_digital=1 OR stock>0) AND category=? AND id!=? LIMIT 4",(p["category"],pid)).fetchall() if p else []
         reviews=c.execute("SELECT r.*,u.name buyer_name FROM product_reviews r JOIN users u ON u.id=r.buyer_id WHERE r.product_id=? AND r.active=1 ORDER BY r.id DESC LIMIT 20",(pid,)).fetchall() if p else []
     if not p: abort(404)
     with db() as c: c.execute("UPDATE products SET views=COALESCE(views,0)+1 WHERE id=?",(pid,))
@@ -686,7 +688,7 @@ def cart():
     cart=cart_data(); items=[]; subtotal=0; all_digital=True
     with db() as c:
         for key,qty in cart.items():
-            p=c.execute("SELECT * FROM products WHERE id=? AND active=1 AND status='approved' AND is_active=1 AND stock>0",(int(key),)).fetchone()
+            p=c.execute("SELECT * FROM products WHERE id=? AND active=1 AND status='approved' AND is_active=1 AND (is_digital=1 OR stock>0)",(int(key),)).fetchone()
             if p:
                 q=min(int(qty),p["stock"]); line=q*p["price"]; subtotal+=line
                 all_digital=all_digital and bool(p["is_digital"])
@@ -709,8 +711,8 @@ def checkout():
     u=current_user(); items=[]; subtotal=0; all_digital=True
     with db() as c:
         for key,qty in cart.items():
-            p=c.execute("SELECT * FROM products WHERE id=? AND active=1 AND status='approved' AND is_active=1 AND stock>0",(int(key),)).fetchone()
-            if not p or p["stock"]<int(qty):
+            p=c.execute("SELECT * FROM products WHERE id=? AND active=1 AND status='approved' AND is_active=1 AND (is_digital=1 OR stock>0)",(int(key),)).fetchone()
+            if not p or (not p["is_digital"] and p["stock"]<int(qty)):
                 flash("A product is unavailable or has insufficient stock.")
                 return redirect(url_for("cart"))
             q=int(qty); subtotal+=p["price"]*q
@@ -766,7 +768,8 @@ def checkout():
                 new_order_id=c.execute('SELECT last_insert_rowid()').fetchone()[0]
                 order_event(new_order_id,'waiting_payment','Order placed; payment verification pending.',c)
                 smart_notify(p['seller_id'],f"New order #{new_order_id} received. Verify payment status before dispatch.",c)
-                c.execute("UPDATE products SET stock=stock-? WHERE id=?",(q,p["id"]))
+                if not p["is_digital"]:
+                    c.execute("UPDATE products SET stock=stock-? WHERE id=?",(q,p["id"]))
         session["cart"]={}
         flash("Order submitted. Admin will verify your mobile-money payment before dispatch.")
         return redirect(url_for("my_orders"))
@@ -834,7 +837,7 @@ def checkout():
       <div class="summary-line">Boda: <b>UGX <span id="deliveryFee">{fee:,}</span></b></div>
       <div class="summary-line total-line">Total: <b>UGX <span id="checkoutTotal">{total:,}</span></b></div>
     </section>{digital_notice}{location_form}
-    <section class="panel stack"><h2>💳 Choose how to pay</h2><p>Select the mobile money network you want to use. Only the matching payment instructions and merchant code will open.</p>
+    <section class="panel stack"><h2>💳 Choose how to pay</h2><p>Select the mobile money network you want to use. Only the matching payment instructions and merchant code will open.</p>{"<div class=notice><b>Digital product:</b> after payment, wait for admin verification. Then enter the product access code on your order page to unlock a one-time private download.</div>" if all_digital else ""}
       <input type="hidden" name="pay_method" id="payMethod" value="{default_method}">
       <div class="payment-choices">
         <button type="button" class="payment-choice {'selected' if default_method=='MTN MoMo Pay' else ''}" id="chooseMtn" onclick="choosePayment('MTN MoMo Pay')" {'disabled' if not mtn_code else ''}>
@@ -901,12 +904,52 @@ def my_orders():
         delivered=o["status"] in ("paid","delivered"); digital=bool(o["is_digital"])
         status='Delivered' if delivered else ('Pending' if o['status']=='waiting_payment' else o['status'].replace('_',' ').title())
         cls='delivered' if delivered else ('waiting' if o['status']=='waiting_payment' else 'pending')
-        code=f'''<div class="digital-code">🔑 Your Digital Code: <span id="code{o['id']}">{escape(o['delivery_code'])}</span><button type="button" class="btn dark small" onclick="navigator.clipboard.writeText(document.getElementById('code{o['id']}').innerText)">Copy</button><small>Copy this code now</small></div>''' if delivered and digital and o["delivery_code"] else ''
-        msg='<p style="color:#00A651;font-weight:850">Delivered · Enjoy your purchase!</p>' if delivered else '<p style="color:#FF6D00;font-weight:800">⏳ Waiting for payment verification. Code will appear here after we confirm.</p>'
+        code=(f'''<div class="digital-code"><b>🔐 Your one-time digital access code</b><p><code id="accessCode{o['id']}">{escape(o['delivery_code'])}</code> <button type="button" class="btn small" onclick="navigator.clipboard.writeText(document.getElementById('accessCode{o['id']}').innerText)">Copy code</button></p><p>Enter this code to unlock your private download. It can be used once for this paid order.</p><a class="btn dark" href="/digital/unlock/{o['id']}">{'Download used · New payment required' if o['digital_downloaded_at'] else 'Enter code and download'}</a></div>''' if delivered and digital and o["delivery_code"] else '')
+        msg=('<p style="color:#00A651;font-weight:850">Payment verified · Digital product ready</p>' if digital else '<p style="color:#00A651;font-weight:850">Delivered · Enjoy your purchase!</p>') if delivered else '<p style="color:#FF6D00;font-weight:800">⏳ Waiting for payment verification.</p>'
         destination='Digital - No delivery needed' if digital else f"{escape(o['zone'])} - {escape(o['landmark'])} - {escape(o['house_address'])} - Boda will call {escape(o['boda_phone'])}"
         rows+=f'''<article class="order-card" data-status="{cls}" data-digital="{'yes' if digital else 'no'}"><div class="row"><b>Order #{o['id']}</b><span class="order-status {cls}">{escape(status)}</span></div><div class="row" style="justify-content:flex-start"><img src="{escape(o['image'] or 'https://placehold.co/100x100?text=Z')}" style="width:76px;height:76px;object-fit:cover;border-radius:12px"><div><b>{escape(o['name'])}</b><p>Qty {o['qty']} · UGX {o['total']+o['boda_fee']:,}</p></div></div>{msg}{code}<p><b>Delivery to:</b> {destination}</p><p class="muted">{escape(o['estimated_time'])}</p><a class="btn dark" href="/orders/{o['id']}/track">Track Order</a></article>'''
     content=f'''<h1>My Orders</h1><div class="order-tabs"><button class="btn dark small" onclick="filterOrders('all',this)">All ({len(orders)})</button><button class="btn light small" onclick="filterOrders('delivered',this)">Delivered</button><button class="btn light small" onclick="filterOrders('digital',this)">Digital</button><button class="btn light small" onclick="filterOrders('waiting',this)">Pending</button></div><div id="orderList">{rows or '<div class="panel">No orders yet. Start shopping!</div>'}</div><script>function filterOrders(kind,b){{document.querySelectorAll('.order-tabs button').forEach(x=>x.className='btn light small');b.className='btn dark small';document.querySelectorAll('.order-card').forEach(x=>x.style.display=(kind==='all'||(kind==='delivered'&&x.dataset.status==='delivered')||(kind==='waiting'&&x.dataset.status==='waiting')||(kind==='digital'&&x.dataset.digital==='yes'))?'block':'none')}}</script>'''
     return page(content)
+
+@app.route("/digital/unlock/<int:oid>", methods=["GET", "POST"])
+@login_required
+def digital_unlock(oid):
+    u=current_user()
+    with db() as c:
+        o=c.execute("SELECT o.*,p.name,p.is_digital FROM orders o JOIN products p ON p.id=o.product_id WHERE o.id=? AND o.buyer_id=?",(oid,u["id"])).fetchone()
+    if not o or not o["is_digital"]: abort(404)
+    if o["status"]!="paid":
+        return page('<section class="panel"><h1>Digital product locked</h1><p>Payment must be verified by ZukaPay admin before access is available.</p><a class="btn" href="/orders">Back to orders</a></section>')
+    if o["digital_downloaded_at"]:
+        return page('<section class="panel"><h1>Download already used</h1><p>This one-time download has been completed. To download again, place and pay for a new order.</p><a class="btn dark" href="/account">Return to dashboard</a></section>')
+    if request.method=="POST":
+        entered=request.form.get("digital_code","").strip(); expected=o["delivery_code"] or ""
+        if not expected or not secrets.compare_digest(entered,expected):
+            flash("That digital code is incorrect. Check the code supplied for this product.")
+            return redirect(url_for("digital_unlock",oid=oid))
+        token=secrets.token_urlsafe(32)
+        with db() as c:
+            c.execute("UPDATE orders SET digital_download_token=? WHERE id=? AND buyer_id=? AND digital_downloaded_at=''",(token,oid,u["id"]))
+        session[f"digital_token_{oid}"]=token
+        content=f'''<section class="panel"><h1>Access approved</h1><p>Your one-time download is starting.</p><p><b>{escape(o['name'])}</b></p><p id="downloadStatus">Preparing secure download…</p><a class="btn dark" href="/digital/download/{oid}" target="_blank" rel="noopener">Tap here if download does not start</a></section><iframe id="digitalDownloadFrame" style="display:none"></iframe><script>document.getElementById('digitalDownloadFrame').src='/digital/download/{oid}';document.getElementById('downloadStatus').textContent='Download started. Returning to your dashboard…';setTimeout(()=>location.href='/account',3000);</script>'''
+        return page(content)
+    content=f'''<section class="panel stack"><h1>🔐 Unlock your digital product</h1><p>Payment for <b>{escape(o['name'])}</b> has been confirmed.</p><p>Enter the digital access code provided for this product. The file can be downloaded once for this paid order. After the download starts, you will be returned to your dashboard and the order will be locked again.</p><form method="post" class="stack"><label class="field">Digital access code<input name="digital_code" required autocomplete="off" placeholder="Enter your product code"></label><button class="btn dark">Verify code and download</button></form><a href="/orders" class="btn light">Back to orders</a></section>'''
+    return page(content)
+
+@app.get("/digital/download/<int:oid>")
+@login_required
+def digital_download(oid):
+    u=current_user(); token=session.get(f"digital_token_{oid}")
+    if not token: abort(403)
+    with db() as c:
+        o=c.execute("SELECT o.*,p.is_digital FROM orders o JOIN products p ON p.id=o.product_id WHERE o.id=? AND o.buyer_id=?",(oid,u["id"])).fetchone()
+        if not o or not o["is_digital"] or o["status"]!="paid" or o["digital_downloaded_at"] or not o["digital_download_token"] or not secrets.compare_digest(token,o["digital_download_token"]): abort(403)
+        file_path=Path(o["digital_file_path"] or "").resolve()
+        if not file_path.is_file(): abort(404)
+        changed=c.execute("UPDATE orders SET digital_downloaded_at=?,digital_download_token='' WHERE id=? AND buyer_id=? AND digital_downloaded_at=''",(datetime.utcnow().isoformat(),oid,u["id"]))
+        if changed.rowcount != 1: abort(403)
+    session.pop(f"digital_token_{oid}",None)
+    return send_file(file_path,as_attachment=True,download_name=o["digital_file_name"] or "digital-product",conditional=True)
 
 @app.post("/orders/<int:oid>/cancel")
 @login_required
@@ -916,7 +959,7 @@ def cancel_order(oid):
         o=c.execute("SELECT * FROM orders WHERE id=? AND buyer_id=?",(oid,u["id"])).fetchone()
         if o and o["status"]=="waiting_payment":
             c.execute("UPDATE orders SET status='cancelled' WHERE id=?",(oid,))
-            c.execute("UPDATE products SET stock=stock+? WHERE id=?",(o["qty"],o["product_id"]))
+            c.execute("UPDATE products SET stock=stock+? WHERE id=? AND is_digital=0",(o["qty"],o["product_id"]))
             flash("Order cancelled.")
         else: flash("This order cannot be cancelled.")
     return redirect(url_for("my_orders"))
@@ -926,28 +969,7 @@ def cancel_order(oid):
 def seller():
     u=current_user()
     if request.method=="POST":
-        name=request.form.get("name","").strip(); category=request.form.get("category","")
-        try: price=max(0,int(request.form.get("price","0"))); stock=max(0,int(request.form.get("stock","0")))
-        except ValueError: flash("Price and stock must be numbers."); return redirect(url_for("seller"))
-        old=request.form.get("old_price","0")
-        try: old=max(0,int(old))
-        except ValueError: old=0
-        digital=1 if request.form.get("is_digital")=="1" else 0
-        with db() as c:
-            premium = c.execute("SELECT is_premium,premium_until FROM users WHERE id=?",(u["id"],)).fetchone()
-            is_premium = bool(premium["is_premium"] and premium["premium_until"] and premium["premium_until"] > datetime.utcnow().isoformat())
-            count = c.execute("SELECT COUNT(*) FROM products WHERE seller_id=?",(u["id"],)).fetchone()[0]
-            ref = request.form.get("listing_pay_ref","").strip()
-            if count >= 5 and not is_premium and not ref:
-                flash(f"Free sellers can list 5 products. Pay UGX {money_setting('listing_fee',LISTING_FEE):,} for this additional listing via MTN MoMo Pay or Airtel Money and enter the transaction ID.")
-                return redirect(url_for("seller"))
-            c.execute("""INSERT INTO products(name,price,old_price,category,image,description,seller_id,stock,is_digital,digital_code,active,created)
-            VALUES(?,?,?,?,?,?,?,?,?,?,0,?)""",(name,price,old,category,request.form.get("image","").strip(),request.form.get("description","").strip(),u["id"],stock,digital,request.form.get("digital_code","").strip(),datetime.utcnow().isoformat()))
-            pid=c.execute("SELECT last_insert_rowid()").fetchone()[0]
-            if count >= 5 and not is_premium:
-                c.execute("INSERT INTO listing_payments(seller_id,product_id,amount,pay_ref,pay_method,created) VALUES(?,?,?,?,?,?)",(u["id"],pid,money_setting("listing_fee",LISTING_FEE),ref,request.form.get("pay_method","MTN MoMo Pay"),datetime.utcnow().isoformat()))
-        flash("Product submitted. Listing fee payment is pending admin verification." if count>=5 and not is_premium else "Product submitted. It will appear after admin approval.")
-        return redirect(url_for("seller"))
+        return redirect(url_for("seller_add_product"))
     with db() as c:
         ps=c.execute("SELECT * FROM products WHERE seller_id=? ORDER BY id DESC",(u["id"],)).fetchall()
         bal=c.execute("SELECT balance FROM users WHERE id=?",(u["id"],)).fetchone()["balance"]
@@ -960,16 +982,11 @@ def seller():
     cats="".join(f'<option>{escape(x["name"])}</option>' for x in db().execute("SELECT name FROM categories WHERE active=1"))
     product_rows="".join(f'<tr><td>{escape(p["name"])}</td><td>UGX {p["price"]:,}</td><td>{p["stock"]}</td><td>{"Active" if p["active"] else "Pending/hidden"}</td></tr>' for p in ps)
     content=f"""<h1>Welcome Back, {escape(u['name'])}</h1><section class="panel" style="background:#fff4b8"><b>🏪 {escape(u['shop_name'] or u['name'])}</b><br>{escape(u['shop_address'] or u['shop_location'] or 'Shop location not set')} · {escape(u['shop_zone'] or u['zone'] or '')}<br>{escape(u['shop_landmark'] or '')}<br>{escape(u['phone'])}</section><p>{'⭐ Verified Premium Seller' if u['is_premium'] and u['premium_until'] and u['premium_until']>datetime.utcnow().isoformat() else 'Free Seller · 5 free product listings'}</p><div class="adminnav"><a class="btn dark" href="/seller/upgrade">⭐ Upgrade · UGX 30,000/month</a><a class="btn" href="/seller/location">📍 Update pickup point</a><a class="btn" href="/seller/products">🛍️ My Products</a><a class="btn" href="/seller/orders">📦 Buyer orders</a><a class="btn" href="/seller/boost">🚀 Boost products</a></div><div class="stats"><div class="stat">Revenue Today<h2>UGX {revenue_today:,}</h2></div><div class="stat">New Orders<h2>{new_orders}</h2></div><div class="stat">To Ship<h2>{to_ship}</h2></div><div class="stat" style="background:#FFD600;color:#111">Balance<h2>UGX {bal:,}</h2></div></div><a class="btn dark" href="/payout/request">Request Payout</a>
-    <section class="panel"><h2>Add product</h2><form method="post" class="stack">
-    <label class="field">Product name<input name="name" required></label><label class="field">Category<select name="category">{cats}</select></label>
-    <label class="field">Price UGX<input name="price" type="number" min="0" required></label><label class="field">Old price UGX<input name="old_price" type="number" min="0"></label>
-    <label class="field">Stock<input name="stock" type="number" min="0" value="1"></label><label class="field">Image URL<input name="image" type="url"></label>
-    <label class="field">Description<textarea name="description"></textarea></label><label><input type="checkbox" name="is_digital" value="1"> Digital product</label>
-    <label class="field">Digital delivery code (keep private)<input name="digital_code"></label><p class="muted">If a listing fee applies, use the payment instructions shown by ZukaPay and submit your transaction ID.</p><label class="field">Listing payment method<select name="pay_method"><option>MTN MoMo Pay</option><option>Airtel Money</option></select></label><label class="field">Listing payment transaction ID (required after 5 free listings)<input name="listing_pay_ref" placeholder="Mobile-money transaction ID if fee applies"></label><button class="btn">Submit product</button></form></section>
+    <section class="panel"><h2>Manage your products</h2><p>Add physical items or upload digital eBooks, notes, videos and audio files from the product manager. New listings are sent to admin for approval.</p><a class="btn dark" href="/seller/add-product">＋ Add or manage products</a></section>
     <section class="panel"><h2>Your products</h2><table><tr><th>Name</th><th>Price</th><th>Stock</th><th>Status</th></tr>{product_rows}</table></section>
-    <section class="panel"><h2>Request payout</h2><p>Minimum payout: UGX 20,000. Pending requests reserve your balance.</p>
+    <section class="panel"><h2>Request payout</h2><p>Minimum payout: UGX 20,000. Pending requests reserve your balance.</p><div class="notice"><b>How payouts work:</b> choose MTN or Airtel, enter the phone number that should receive the money, and submit. Admin sends the net amount to that number and then marks it paid. The merchant codes below are for paying ZukaPay at checkout, not for receiving your seller payout.<p><b>MTN merchant:</b> {escape(setting("merchant_name","ZukaPay Mbarara"))} · {escape(setting("merchant_code","") or "Not configured")}<br><b>Airtel merchant:</b> {escape(setting("airtel_merchant_name","ZukaPay Mbarara"))} · {escape(setting("airtel_merchant_code","") or "Not configured")}</p></div>
     <p>Withdrawal fee: higher of UGX {money_setting("withdrawal_fee",WITHDRAWAL_FEE):,} or {rate_setting("withdrawal_fee_rate",WITHDRAWAL_FEE_RATE*100)*100:.1f}%. Example: UGX 100,000 request; fee and net are calculated before approval.</p><form method="post" action="/payout/request" class="stack"><label class="field">Amount UGX<input type="number" name="amount" min="20000" required></label>
-    <label class="field">MTN phone number<input name="phone" required></label><button class="btn">Request payout</button></form></section>"""
+    <label class="field">Payout network<select name="pay_method"><option>MTN MoMo Pay</option><option>Airtel Money</option></select></label><label class="field">Receiving phone number<input name="phone" required></label><button class="btn">Request payout</button></form></section>"""
     return page(content)
 
 
@@ -1037,8 +1054,11 @@ def payout_request():
         else:
             fee=max(money_setting("withdrawal_fee",WITHDRAWAL_FEE),int(round(amount*rate_setting("withdrawal_fee_rate",WITHDRAWAL_FEE_RATE*100))))
             net=max(0,amount-fee)
-            c.execute("INSERT INTO payouts(seller_id,amount,phone,status,created,fee,net_amount) VALUES(?,?,?,'pending',?,?,?)",
-                      (u["id"],amount,phone,datetime.utcnow().isoformat(),fee,net))
+            payout_method=request.form.get("pay_method","MTN MoMo Pay")
+            if payout_method not in ("MTN MoMo Pay","Airtel Money"):
+                flash("Choose MTN or Airtel for your payout."); return redirect(url_for("seller"))
+            c.execute("INSERT INTO payouts(seller_id,amount,phone,status,created,fee,net_amount,pay_method) VALUES(?,?,?,'pending',?,?,?,?)",
+                      (u["id"],amount,phone,datetime.utcnow().isoformat(),fee,net,payout_method))
             flash(f"Payout request: UGX {amount:,}; fee UGX {fee:,}; you receive UGX {net:,} after admin sends payment.")
     return redirect(url_for("seller"))
 
@@ -1149,6 +1169,40 @@ def pm_image_upload(field="image_file", current=""):
     f.save(folder/filename)
     return "/static/uploads/"+filename
 
+DIGITAL_EXTENSIONS = {
+    "ebook": {"pdf", "epub"},
+    "notes": {"pdf", "doc", "docx", "ppt", "pptx", "txt", "zip"},
+    "video": {"mp4", "webm", "mov"},
+    "audio": {"mp3", "m4a", "wav", "ogg"},
+    "other": {"pdf", "epub", "doc", "docx", "ppt", "pptx", "txt", "zip", "mp4", "webm", "mov", "mp3", "m4a", "wav", "ogg"},
+}
+
+def digital_storage_dir():
+    db_parent = Path(DB_PATH).expanduser().resolve().parent if os.path.isabs(DB_PATH) else Path(app.root_path) / "instance"
+    folder = db_parent / "zuka_digital_files"
+    folder.mkdir(parents=True, exist_ok=True)
+    return folder
+
+def pm_digital_upload(current_path="", current_name=""):
+    f = request.files.get("digital_file")
+    if not f or not f.filename:
+        return current_path, current_name, None
+    original = secure_filename(f.filename)
+    ext = original.rsplit(".", 1)[-1].lower() if "." in original else ""
+    kind = request.form.get("digital_kind", "ebook")
+    allowed = DIGITAL_EXTENSIONS.get(kind, DIGITAL_EXTENSIONS["other"])
+    if ext not in allowed:
+        raise ValueError("File type does not match the selected digital product type. Allowed: " + ", ".join(sorted(allowed)))
+    limits = {"video": 500*1024*1024, "audio": 100*1024*1024, "ebook": 50*1024*1024, "notes": 50*1024*1024, "other": 100*1024*1024}
+    f.seek(0, 2); size=f.tell(); f.seek(0)
+    if size <= 0 or size > limits.get(kind, 100*1024*1024):
+        raise ValueError("File is empty or too large for this product type (maximum 500 MB for video, 100 MB for audio, 50 MB for ebooks/notes).")
+    import uuid
+    filename = f"digital_{uuid.uuid4().hex}.{ext}"
+    destination = digital_storage_dir() / filename
+    f.save(destination)
+    return str(destination), original, size
+
 def pm_status(p):
     if int(p["stock"] or 0)<=0: return "out"
     if p["status"]=="approved": return "active" if p["is_active"] else "hidden"
@@ -1199,40 +1253,53 @@ def seller_add_product():
     return pm_product_form(u)
 
 def pm_product_form(u, product=None):
-    editing=product is not None
-    if editing and request.method=="POST":
-        pass
-    if request.method=="POST":
+    editing = product is not None
+    if request.method == "POST":
         name=request.form.get("name","").strip(); category=request.form.get("category","").strip()
-        try: price=int(request.form.get("price","")); old=max(0,int(request.form.get("old_price","0") or 0)); stock=int(request.form.get("stock",""))
-        except ValueError: flash("Enter a valid price and stock."); return redirect(request.path)
-        kind=request.form.get("type","physical"); code=request.form.get("code","").strip(); desc=request.form.get("description","").strip()
+        try:
+            price=int(request.form.get("price","")); old=max(0,int(request.form.get("old_price","0") or 0)); stock=int(request.form.get("stock",""))
+        except ValueError:
+            flash("Enter a valid price and stock."); return redirect(request.path)
+        kind=request.form.get("type","physical")
         if kind not in ("physical","digital"): kind="physical"
-        try: image=pm_image_upload(current=product["image"] if product else "")
-        except ValueError as e: flash(str(e)); return redirect(request.path)
-        if not name or category not in DEFAULT_CATEGORIES or price<0 or stock<0 or not desc or not image or (kind=="digital" and not code):
-            flash("Complete all required fields. Product image is required; digital products also need a code."); return redirect(request.path)
+        digital_kind=request.form.get("digital_kind","ebook")
+        if digital_kind not in DIGITAL_EXTENSIONS: digital_kind="ebook"
+        code=""; desc=request.form.get("description","").strip()
+        try:
+            image=pm_image_upload(current=product["image"] if product else "")
+            file_path,file_name,file_size=pm_digital_upload(product["digital_file_path"] if product else "",product["digital_file_name"] if product else "")
+        except ValueError as e:
+            flash(str(e)); return redirect(request.path)
+        if not name or category not in DEFAULT_CATEGORIES or price<0 or stock<0 or not desc or not image:
+            flash("Complete all required fields and upload a product image."); return redirect(request.path)
+        if kind=="digital" and not file_path:
+            flash("Digital products need the actual eBook, notes, video or audio file uploaded."); return redirect(request.path)
         digital=1 if kind=="digital" else 0
+        if digital: stock=999999
         with db() as c:
             if editing:
-                status="pending" if product["status"]=="rejected" else product["status"]
-                c.execute("UPDATE products SET name=?,category=?,price=?,old_price=?,stock=?,image=?,description=?,type=?,code=?,is_digital=?,digital_code=?,status=?,is_active=1,active=1 WHERE id=? AND seller_id=?",(name,category,price,old,stock,image,desc,kind,code,digital,code,status,product["id"],u["id"]))
+                status=product["status"]
+                if status=="rejected" or (kind=="digital" and (kind!=product["type"] or file_path!=product["digital_file_path"])):
+                    status="pending"
+                c.execute("UPDATE products SET name=?,category=?,price=?,old_price=?,stock=?,image=?,description=?,type=?,code=?,is_digital=?,digital_code=?,digital_kind=?,digital_file_path=?,digital_file_name=?,digital_file_size=?,status=?,is_active=1,active=1 WHERE id=? AND seller_id=?",(name,category,price,old,stock,image,desc,kind,code,digital,code,digital_kind,file_path if digital else "",file_name if digital else "",file_size or 0,status,product["id"],u["id"]))
             else:
-                c.execute("INSERT INTO products(name,price,old_price,category,image,description,seller_id,stock,is_digital,digital_code,active,created,status,is_active,type,code,views,is_boosted,is_featured,is_flagged) VALUES(?,?,?,?,?,?,?,?,?,?,1,?,'pending',1,?,?,0,0,0,0)",(name,price,old,category,image,desc,u["id"],stock,digital,code,datetime.utcnow().isoformat(),kind,code))
+                c.execute("INSERT INTO products(name,price,old_price,category,image,description,seller_id,stock,is_digital,digital_code,active,created,status,is_active,type,code,views,is_boosted,is_featured,is_flagged,digital_kind,digital_file_path,digital_file_name,digital_file_size) VALUES(?,?,?,?,?,?,?,?,?,?,1,?,'pending',1,?,?,0,0,0,0,?,?,?,?)",(name,price,old,category,image,desc,u["id"],stock,digital,code,datetime.utcnow().isoformat(),kind,code,digital_kind,file_path if digital else "",file_name if digital else "",file_size or 0))
         flash("Product updated." if editing else "Product sent to Admin for approval.")
-        return redirect(url_for("seller_products"))
+        return redirect(url_for("admin_products" if u["role"]=="admin" else "seller_products"))
+
     val=lambda key,default="": escape(product[key] if product and product[key] is not None else default)
     cat_opts=''.join(f'<option value="{escape(x)}" {"selected" if product and product["category"]==x else ""}>{escape(x)}</option>' for x in DEFAULT_CATEGORIES)
     typeval=product["type"] if product else "physical"
-    heading = "Edit Product" if editing else "Add New Product"
-    image_preview = f'<img src="{pm_card_image(product["image"])}" style="width:100px;height:100px;object-fit:cover;border-radius:12px">' if editing and product["image"] else ""
-    image_required = "" if editing else "required"
-    physical_checked = "checked" if typeval == "physical" else ""
-    digital_checked = "checked" if typeval == "digital" else ""
-    digital_hidden = "" if typeval == "digital" else "hidden"
-    code_required = "required" if typeval == "digital" else ""
-    content=f'''{PRODUCT_MANAGER_CSS}<div class="pm-page"><div class="pm-head"><h1>🛵 ZukaPay - {heading}</h1></div><form class="pm-form" method="post" enctype="multipart/form-data"><label>Product Name *<input name="name" required value="{val('name')}"></label><label>Category *<select name="category" required>{cat_opts}</select></label><label>Price UGX *<input name="price" type="number" min="0" required value="{val('price')}"></label><label>Old Price UGX<input name="old_price" type="number" min="0" value="{val('old_price','0')}"></label><label>Stock *<input name="stock" type="number" min="0" required value="{val('stock','1')}"></label><label>Product Image *<input name="image_file" type="file" accept="image/png,image/jpeg,image/webp,image/gif" {image_required}></label>{image_preview}<label>Description *<textarea name="description" required>{val('description')}</textarea></label><label>Product Type *</label><div class="pm-radio"><label><input type="radio" name="type" value="physical" {physical_checked} onchange="document.getElementById('digitalCode').hidden=true;document.getElementById('codeInput').required=false"> Physical - Boda Delivery</label><label><input type="radio" name="type" value="digital" {digital_checked} onchange="document.getElementById('digitalCode').hidden=false;document.getElementById('codeInput').required=true"> Digital - Code</label></div><div id="digitalCode" {digital_hidden}><label>Digital Code *<input id="codeInput" name="code" value="{val('code')}" {code_required}><small>Buyer will get this code after Admin confirms payment.</small></label></div><button class="pm-btn pm-yellow" type="submit">Save Product</button><a class="pm-btn pm-black" href="/seller/products">Cancel</a></form></div>'''
-
+    heading="Edit Product" if editing else "Add New Product"
+    image_preview=f'<img src="{pm_card_image(product["image"])}" style="width:100px;height:100px;object-fit:cover;border-radius:12px">' if editing and product["image"] else ""
+    image_required="" if editing else "required"
+    physical_checked="checked" if typeval=="physical" else ""
+    digital_checked="checked" if typeval=="digital" else ""
+    digital_hidden="" if typeval=="digital" else "hidden"
+    digital_kind=product["digital_kind"] if product else "ebook"
+    kind_options=''.join(f'<option value="{k}" {"selected" if digital_kind==k else ""}>{label}</option>' for k,label in (("ebook","eBook"),("notes","Notes / Documents"),("video","Video"),("audio","Audio"),("other","Other digital file")))
+    existing_file=f'<p class="pm-meta">Current file: {escape(product["digital_file_name"] or "Uploaded file")}</p>' if product and product["digital_file_path"] else ""
+    content=f'''{PRODUCT_MANAGER_CSS}<div class="pm-page"><div class="pm-head"><h1>🛵 ZukaPay - {heading}</h1></div><form class="pm-form" method="post" enctype="multipart/form-data"><label>Product Name *<input name="name" required value="{val('name')}"></label><label>Category *<select name="category" required>{cat_opts}</select></label><label>Price UGX *<input name="price" type="number" min="0" required value="{val('price')}"></label><label>Old Price UGX<input name="old_price" type="number" min="0" value="{val('old_price','0')}"></label><label>Stock *<input name="stock" type="number" min="0" required value="{val('stock','1')}"></label><label>Product Image *<input name="image_file" type="file" accept="image/png,image/jpeg,image/webp,image/gif" {image_required}></label>{image_preview}<label>Description *<textarea name="description" required>{val('description')}</textarea></label><label>Product Type *</label><div class="pm-radio"><label><input type="radio" name="type" value="physical" {physical_checked} onchange="document.getElementById('digitalCode').hidden=true"> Physical - Boda Delivery</label><label><input type="radio" name="type" value="digital" {digital_checked} onchange="document.getElementById('digitalCode').hidden=false"> Digital Product</label></div><div id="digitalCode" {digital_hidden}><label>Digital file type<select name="digital_kind">{kind_options}</select></label><label>Upload digital file *<input type="file" name="digital_file" accept=".pdf,.epub,.doc,.docx,.ppt,.pptx,.txt,.zip,.mp4,.webm,.mov,.mp3,.m4a,.wav,.ogg"><small>Actual eBook, notes, video or audio file. Stored privately, not in a public uploads folder.</small></label>{existing_file}<p class="pm-meta">ZukaPay will generate a unique access code for each paid order after admin verifies payment. The buyer enters that code before the one-time download.</p></div><button class="pm-btn pm-yellow" type="submit">Save Product</button><a class="pm-btn pm-black" href="/seller/products">Cancel</a></form></div>'''
     return page(content)
 
 @app.route("/seller/edit-product/<int:pid>",methods=["GET","POST"])
@@ -1279,6 +1346,11 @@ def seller_product_boost(pid):
         return redirect(url_for("seller_products"))
     return page(f'''{PRODUCT_MANAGER_CSS}<section class="pm-form"><h2>Boost {escape(p['name'])}</h2><p>7-day boost costs <b>UGX {cost:,}</b>.</p><p>Your current balance: <b>UGX {u['balance']:,}</b></p><form method="post"><button class="pm-btn pm-yellow">Confirm 7-day Boost</button></form><a class="pm-btn pm-black" href="/seller/products">Cancel</a></section>''')
 
+@app.route("/admin/add-product",methods=["GET","POST"])
+@admin_required
+def admin_add_product():
+    return pm_product_form(current_user())
+
 @app.route("/admin/products",methods=["GET","POST"])
 @admin_required
 def admin_products():
@@ -1287,7 +1359,11 @@ def admin_products():
         with db() as c:
             p=c.execute("SELECT * FROM products WHERE id=?",(pid,)).fetchone()
             if not p: abort(404)
-            if action=="approve": c.execute("UPDATE products SET status='approved',is_active=1,active=1,rejection_reason='' WHERE id=?",(pid,)); flash("Product approved.")
+            if action=="approve":
+                if p["is_digital"] and (not p["digital_file_path"] or not Path(p["digital_file_path"]).is_file()):
+                    flash("Cannot approve this digital product until its private file upload is present.")
+                else:
+                    c.execute("UPDATE products SET status='approved',is_active=1,active=1,rejection_reason='' WHERE id=?",(pid,)); flash("Product approved.")
             elif action=="reject":
                 reason=request.form.get("reason","").strip() or "Please review and correct the product listing."
                 c.execute("UPDATE products SET status='rejected',is_active=0,active=0,rejection_reason=? WHERE id=?",(reason,pid)); flash("Product rejected.")
@@ -1325,7 +1401,7 @@ def admin_products():
         sellerbox=f'''<div class="pm-sellerbox"><b>Seller: {escape(p['seller_name'] or 'Platform')} - {escape(p['shop_name'] or 'No shop name')} - {escape(p['shop_location'] or '')}</b><br>Phone: {escape(p['seller_phone'] or '—')}<br>Pickup zone: {escape(p['shop_zone'] or p['seller_zone'] or '—')}<br>Pickup address: {escape(p['shop_address'] or p['shop_location'] or '—')}<br><a href="tel:{escape(phone)}">Call Seller</a> · <a target="_blank" rel="noopener" href="https://wa.me/{escape(wa)}">WhatsApp Seller</a></div>'''
         pending_buttons=f'''<form method="post"><input type="hidden" name="id" value="{p['id']}"><button class="pm-btn pm-green" name="action" value="approve">Approve</button></form><form method="post" onsubmit="let r=prompt('Reason for rejection:');if(!r)return false;this.reason.value=r;return true"><input type="hidden" name="id" value="{p['id']}"><input type="hidden" name="reason"><button class="pm-btn pm-red" name="action" value="reject">Reject</button></form>''' if p["status"]=="pending" else ""
         cards+=f'''<article class="pm-card"><img src="{pm_card_image(p['image'])}" alt="Product"><div class="pm-info"><div class="pm-name">{escape(p['name'])}</div><div class="pm-price">UGX {p['price']:,}</div><div class="pm-meta">{escape(p['category'])} · Stock: {p['stock']} · 👁️ {p['views']} views</div><span class="pm-status {st}">{label}</span>{'<div class="pm-meta">Rejection: '+escape(p['rejection_reason'])+'</div>' if p['rejection_reason'] else ''}{sellerbox}<div class="pm-card-actions">{pending_buttons}<form method="post"><input type="hidden" name="id" value="{p['id']}"><button class="pm-btn pm-yellow" name="action" value="boost">Boost</button></form><form method="post"><input type="hidden" name="id" value="{p['id']}"><button class="pm-btn pm-purple" name="action" value="feature">Feature in Hot Deals</button></form><form method="post"><input type="hidden" name="id" value="{p['id']}"><button class="pm-btn pm-black" name="action" value="flag">Flag</button></form><form method="post" onsubmit="let r=prompt('Reason for removal:');if(!r)return false;this.reason.value=r;return confirm('Permanently remove this product?')"><input type="hidden" name="id" value="{p['id']}"><input type="hidden" name="reason"><button class="pm-btn pm-red" name="action" value="remove">Remove</button></form></div></div><div class="pm-buttons"><form method="post" class="pm-form"><input type="hidden" name="id" value="{p['id']}"><input type="hidden" name="action" value="update"><label>Name<input name="name" value="{escape(p['name'])}" required></label><label>Price UGX<input type="number" min="0" name="price" value="{p['price']}" required></label><label>Old price UGX<input type="number" min="0" name="old_price" value="{p['old_price']}"></label><label>Stock<input type="number" min="0" name="stock" value="{p['stock']}" required></label><label>Category<input name="category" value="{escape(p['category'])}" required></label><button class="pm-btn pm-black">Save Edit</button></form></div></article>'''
-    content=f'''{PRODUCT_MANAGER_CSS}<div class="pm-page"><div class="pm-head"><h1>🛵 ZukaPay - Admin - Product Manager</h1><a href="/admin" style="font-weight:850">← Back to Dashboard</a></div><div class="pm-stats pm-adminstats"><div class="pm-stat"><small>Total Products</small><b>{counts['All']:,}</b></div><div class="pm-stat"><small>Pending Approval</small><b class="pending-number">{counts['Pending']:,}</b></div><div class="pm-stat"><small>Flagged</small><b>{counts['Flagged']:,}</b></div></div><form method="get"><input class="pm-search" name="q" value="{escape(q)}" placeholder="Search products, seller or shop..."></form><nav class="pm-tabs">'''+''.join(f'<a class="pm-tab {"active" if tab==name else ""}" href="/admin/products?filter={name}&q={quote(q)}">{name} ({counts[name]})</a>' for name in ("All","Pending","Approved","Rejected","Boosted","Flagged"))+f'''</nav>{cards or '<div class="pm-empty">No products match this filter.</div>'}</div>'''
+    content=f'''{PRODUCT_MANAGER_CSS}<div class="pm-page"><div class="pm-head"><h1>🛵 ZukaPay - Admin - Product Manager</h1><a href="/admin" style="font-weight:850">← Back to Dashboard</a></div><div class="pm-actions"><a class="pm-btn pm-yellow" href="/admin/add-product">＋ Add Product as Admin</a></div><div class="pm-stats pm-adminstats"><div class="pm-stat"><small>Total Products</small><b>{counts['All']:,}</b></div><div class="pm-stat"><small>Pending Approval</small><b class="pending-number">{counts['Pending']:,}</b></div><div class="pm-stat"><small>Flagged</small><b>{counts['Flagged']:,}</b></div></div><form method="get"><input class="pm-search" name="q" value="{escape(q)}" placeholder="Search products, seller or shop..."></form><nav class="pm-tabs">'''+''.join(f'<a class="pm-tab {"active" if tab==name else ""}" href="/admin/products?filter={name}&q={quote(q)}">{name} ({counts[name]})</a>' for name in ("All","Pending","Approved","Rejected","Boosted","Flagged"))+f'''</nav>{cards or '<div class="pm-empty">No products match this filter.</div>'}</div>'''
     return page(content)
 
 
@@ -1454,10 +1530,10 @@ def admin_orders():
     if request.method=="POST":
         oid=request.form.get("id"); action=request.form.get("action")
         with db() as c:
-            o=c.execute("SELECT o.*,p.is_digital,p.digital_code FROM orders o JOIN products p ON p.id=o.product_id WHERE o.id=?",(oid,)).fetchone()
+            o=c.execute("SELECT o.*,p.is_digital,p.digital_code,p.digital_file_path,p.digital_file_name FROM orders o JOIN products p ON p.id=o.product_id WHERE o.id=?",(oid,)).fetchone()
             if o and o["status"]=="waiting_payment" and action=="confirm":
-                if o["is_digital"] and not o["digital_code"]:
-                    flash("Cannot confirm: this digital product has no delivery code.")
+                if o["is_digital"] and (not o["digital_file_path"] or not Path(o["digital_file_path"]).is_file()):
+                    flash("Cannot confirm: this digital product needs its uploaded private file.")
                 else:
                     seller=c.execute("SELECT is_premium,premium_until FROM users WHERE id=?",(o["seller_id"],)).fetchone() if o["seller_id"] else None
                     premium=bool(seller and seller["is_premium"] and seller["premium_until"] and seller["premium_until"]>datetime.utcnow().isoformat())
@@ -1466,11 +1542,11 @@ def admin_orders():
                     if o["seller_id"]:
                         c.execute("UPDATE users SET balance=balance+?,total_earned=total_earned+? WHERE id=?",(seller_amount,seller_amount,o["seller_id"]))
                     c.execute("UPDATE users SET balance=balance+? WHERE id=(SELECT id FROM users WHERE role='admin' ORDER BY id LIMIT 1)",(commission,))
-                    code=o["digital_code"] if o["is_digital"] else ""
-                    status="delivered" if o["is_digital"] else "paid"
-                    c.execute("UPDATE orders SET status=?,delivery_code=?,commission_earned=?,payment_verified_at=? WHERE id=?",(status,code,commission,datetime.utcnow().isoformat(),oid))
+                    code=secrets.token_urlsafe(8).upper() if o["is_digital"] else ""
+                    status="paid"
+                    c.execute("UPDATE orders SET status=?,delivery_code=?,digital_downloaded_at='',digital_download_token='',digital_file_path=?,digital_file_name=?,commission_earned=?,payment_verified_at=? WHERE id=?",(status,code,o["digital_file_path"] if o["is_digital"] else "",o["digital_file_name"] if o["is_digital"] else "",commission,datetime.utcnow().isoformat(),oid))
                     order_event(oid,status,'Payment verified by administrator.',c)
-                    smart_notify(o['buyer_id'],f'Payment for order #{oid} has been confirmed.',c)
+                    smart_notify(o['buyer_id'],(f'Payment for order #{oid} is confirmed. Your one-time digital access code is {code}.' if o["is_digital"] else f'Payment for order #{oid} has been confirmed.'),c)
                     if o['seller_id']: smart_notify(o['seller_id'],f'Payment for order #{oid} is confirmed. Prepare the order.',c)
                     audit('Payment verified',f'Order #{oid}; UGX {o["total"]:,}',c)
                     flash("Payment confirmed. Seller earnings and admin commission recorded.")
@@ -1485,7 +1561,7 @@ def admin_orders():
                 flash("Order marked delivered and boda margin recorded.")
             elif o and o["status"]=="waiting_payment" and action=="cancel":
                 c.execute("UPDATE orders SET status='cancelled' WHERE id=?",(oid,))
-                c.execute("UPDATE products SET stock=stock+? WHERE id=?",(o["qty"],o["product_id"]))
+                c.execute("UPDATE products SET stock=stock+? WHERE id=? AND is_digital=0",(o["qty"],o["product_id"]))
                 flash("Order cancelled.")
         return redirect(url_for("admin_orders"))
     search=request.args.get("q","").strip(); tier_filter=request.args.get("tier","").strip()
@@ -1548,9 +1624,9 @@ def admin_payouts():
         return redirect(url_for("admin_payouts"))
     with db() as c:
         ps=c.execute("SELECT p.*,u.name,u.phone FROM payouts p JOIN users u ON u.id=p.seller_id ORDER BY p.id DESC").fetchall()
-    rows="".join(f"""<tr><td>{escape(p['name'])}<br>{escape(p['phone'])}</td><td>Request UGX {p['amount']:,}<br>Fee UGX {p['fee']:,}<br>Net UGX {p['net_amount']:,}</td><td>{escape(p['phone'])}</td><td>{p['status']}</td><td>
+    rows="".join(f"""<tr><td>{escape(p['name'])}<br>{escape(p['phone'])}</td><td>Request UGX {p['amount']:,}<br>Fee UGX {p['fee']:,}<br>Net UGX {p['net_amount']:,}</td><td>{escape(p['pay_method'] or "MTN MoMo Pay")}<br>{escape(p['phone'])}</td><td>{p['status']}</td><td>
     {'<form method="post"><input type="hidden" name="id" value="'+str(p['id'])+'"><button class="btn small" name="action" value="approve">Approve paid</button><button class="btn small red" name="action" value="reject">Reject</button></form>' if p['status']=='pending' else '—'}</td></tr>""" for p in ps)
-    return page(f"<h1>Seller payouts</h1><p>Send funds manually via MTN MoMo before pressing Approve paid.</p><section class='panel'><table><tr><th>Seller</th><th>Amount</th><th>Phone</th><th>Status</th><th>Action</th></tr>{rows}</table></section>")
+    return page(f'''<h1>Seller payouts</h1><section class="panel"><h3>Admin payout steps</h3><ol><li>Check the seller network and receiving number.</li><li>Send the net payout amount to that phone through MTN or Airtel.</li><li>Only after the transfer succeeds, press Approve paid.</li></ol><p>Merchant codes are for incoming checkout payments to ZukaPay, not outgoing seller payouts.</p><p><b>MTN:</b> {escape(setting("merchant_name","ZukaPay Mbarara"))} · {escape(setting("merchant_code","") or "Not configured")}<br><b>Airtel:</b> {escape(setting("airtel_merchant_name","ZukaPay Mbarara"))} · {escape(setting("airtel_merchant_code","") or "Not configured")}</p></section><section class='panel'><table><tr><th>Seller</th><th>Amount</th><th>Network / phone</th><th>Status</th><th>Action</th></tr>{rows}</table></section>''')
 
 
 @app.route("/admin/revenue-requests", methods=["GET","POST"])
@@ -1763,7 +1839,7 @@ def notifications_page():
 def start_message(pid):
     u=current_user()
     with db() as c:
-        product=c.execute("SELECT * FROM products WHERE id=? AND status='approved' AND is_active=1 AND active=1 AND stock>0",(pid,)).fetchone()
+        product=c.execute("SELECT * FROM products WHERE id=? AND status='approved' AND is_active=1 AND active=1 AND (is_digital=1 OR stock>0)",(pid,)).fetchone()
         if not product: abort(404)
         if u['id']==product['seller_id']: flash('You cannot message yourself about your own product.'); return redirect(url_for('product',pid=pid))
         if u['role']=='admin': abort(403)
@@ -2034,7 +2110,7 @@ def admin_stock_alerts():
 def toggle_favorite(pid):
     u=current_user()
     with db() as c:
-        p=c.execute("SELECT id FROM products WHERE id=? AND status='approved' AND is_active=1 AND active=1 AND stock>0",(pid,)).fetchone()
+        p=c.execute("SELECT id FROM products WHERE id=? AND status='approved' AND is_active=1 AND active=1 AND (is_digital=1 OR stock>0)",(pid,)).fetchone()
         if not p: abort(404)
         exists=c.execute('SELECT id FROM favorites WHERE user_id=? AND product_id=?',(u['id'],pid)).fetchone()
         if exists: c.execute('DELETE FROM favorites WHERE user_id=? AND product_id=?',(u['id'],pid)); flash('Removed from saved products.')
@@ -2047,7 +2123,7 @@ def toggle_favorite(pid):
 def wishlist():
     u=current_user()
     with db() as c:
-        products=c.execute("SELECT p.* FROM favorites f JOIN products p ON p.id=f.product_id WHERE f.user_id=? AND p.status='approved' AND p.is_active=1 AND p.active=1 AND p.stock>0 ORDER BY f.id DESC",(u['id'],)).fetchall()
+        products=c.execute("SELECT p.* FROM favorites f JOIN products p ON p.id=f.product_id WHERE f.user_id=? AND p.status='approved' AND p.is_active=1 AND p.active=1 AND (p.is_digital=1 OR p.stock>0) ORDER BY f.id DESC",(u['id'],)).fetchall()
     cards=''.join(f"<article class='card'><a href='/product/{x['id']}'><img src='{escape(x['image'] or 'https://placehold.co/500x400?text=ZukaPay')}' alt='{escape(x['name'])}'><h3>{escape(x['name'])}</h3></a><b>UGX {x['price']:,}</b><form method=post action='/favorite/{x['id']}'><button class='btn light'>Remove saved item</button></form></article>" for x in products)
     return page(f"<h1>My Wishlist</h1><div class=grid>{cards or '<section class=panel>Your wishlist is empty. Save products you like while shopping.</section>'}</div>")
 
